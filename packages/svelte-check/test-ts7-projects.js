@@ -238,6 +238,8 @@ test('another Svelte install starts a new buildinfo and deletes the replaced one
     const root = write(dir, 'tsconfig.json', { compilerOptions, files: ['main.ts'] });
     write(dir, 'main.ts', 'export const value: number = "wrong";');
     const cache = path.join(dir, 'node_modules/.svelte-check/ts7');
+    // Named before the installs were part of the name
+    write(dir, `node_modules/.svelte-check/ts7/${'0'.repeat(64)}.tsbuildinfo`, '');
     const check = async () => {
         const projects = await backend(t, root, { incremental: true }).getDiagnostics();
         assert.ok(projects[0].diagnostics.some((entry) => entry.diagnostic.code === 2322));
