@@ -130,7 +130,7 @@ function blankVerbatimContent(htmlx: string, verbatimElements: Node[]) {
 /**
  * Blanks out `text`, keeping its line breaks. Excess blank space can make the svelte parser very
  * slow (sec->min): the last four characters of each line that ends in a line break become `/**\/`
- * (works in style/script). One pass instead of two regex replacements.
+ * (works in style/script).
  */
 function blank(text: string): string {
     let result = '';

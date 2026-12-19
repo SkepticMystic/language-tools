@@ -56,24 +56,80 @@ export function getCurrentPrepends(str: MagicString, index: number): string[] {
 /**
  * `new MagicString(text)`, with its chunk lookups (`byStart` and `byEnd`, keyed by offset) in
  * arrays the size of the text instead of objects: V8 keeps the few, scattered integer keys of an
- * object in slow dictionary elements, and svelte2tsx splits chunks at thousands of offsets. Relies on
- * internals of MagicString, which is bundled (its version is fixed).
+ * object in slow dictionary elements, and svelte2tsx splits chunks at thousands of offsets.
  */
 export function createMagicString(text: string): MagicString {
-    const str = new MagicString(text) as MagicString & {
-        byStart: Record<number, unknown>;
-        byEnd: Record<number, unknown>;
-    };
-    str.byStart = toOffsetArray(str.byStart, text.length);
-    str.byEnd = toOffsetArray(str.byEnd, text.length);
+    const str = new MagicString(text);
+    const internals = str as unknown as MagicStringInternals;
+    internals.byStart = toOffsetArray(internals.byStart, text.length);
+    internals.byEnd = toOffsetArray(internals.byEnd, text.length);
     return str;
 }
 
-function toOffsetArray(byOffset: Record<number, unknown>, length: number): unknown[] {
+function toOffsetArray(byOffset: Record<number, Chunk>, length: number): Chunk[] {
     // Preallocated: fast (holey) elements, also when the text is long
-    const array: unknown[] = new Array(length + 1);
+    const array: Chunk[] = new Array(length + 1);
     for (const key of Object.keys(byOffset)) {
         array[Number(key)] = byOffset[Number(key)];
     }
     return array;
+}
+
+/**
+ * The segments of MagicString's `hires` source map as offsets, without computing the map: per
+ * character (line breaks included) for unedited chunks, at the start and at each further line
+ * start for edited ones. Run-length encoded: run `r` stands for the `lengths[r]` segments
+ * `generated[r] + i` → `original[r] + i`. An unedited chunk is one run (its text is the same on
+ * both sides), each segment of an edited chunk a run of length 1.
+ */
+export function getHiresRuns(str: MagicString) {
+    const generated: number[] = [];
+    const original: number[] = [];
+    const lengths: number[] = [];
+    const internals = str as unknown as MagicStringInternals;
+    let position = internals.intro.length;
+    for (let chunk: Chunk | null = internals.firstChunk; chunk; chunk = chunk.next) {
+        position += chunk.intro.length;
+        const content = chunk.content;
+        if (chunk.edited) {
+            if (content.length) {
+                generated.push(position);
+                original.push(chunk.start);
+                lengths.push(1);
+                let lineEnd = content.indexOf('\n');
+                while (lineEnd !== -1 && lineEnd < content.length - 1) {
+                    generated.push(position + lineEnd + 1);
+                    original.push(chunk.start);
+                    lengths.push(1);
+                    lineEnd = content.indexOf('\n', lineEnd + 1);
+                }
+            }
+        } else if (content.length) {
+            generated.push(position);
+            original.push(chunk.start);
+            lengths.push(content.length);
+        }
+        position += content.length + chunk.outro.length;
+    }
+    return { generated, original, length: lengths };
+}
+
+/**
+ * The internals of MagicString that `createMagicString` and `getHiresRuns` rely on. MagicString is
+ * bundled, so its version is fixed: check these when upgrading it (the span map tests cover them).
+ */
+interface MagicStringInternals {
+    intro: string;
+    firstChunk: Chunk;
+    byStart: Record<number, Chunk>;
+    byEnd: Record<number, Chunk>;
+}
+
+interface Chunk {
+    start: number;
+    intro: string;
+    content: string;
+    outro: string;
+    edited: boolean;
+    next: Chunk | null;
 }

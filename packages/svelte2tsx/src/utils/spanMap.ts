@@ -1,5 +1,6 @@
 import MagicString, { SourceMap, SourceMapSegment } from 'magic-string';
 import { IGNORE_END_COMMENT, IGNORE_START_COMMENT } from './ignore';
+import { getHiresRuns } from './magic-string';
 
 const GENERATE_LENGTH = 1;
 const ORIGINAL_LENGTH = 3;
@@ -431,55 +432,6 @@ function isAfterAtom(current: SpanMapping, generatedStart: number, originalStart
         generatedStart >= current[0] + current[GENERATE_LENGTH] &&
         originalStart >= current[2] + current[ORIGINAL_LENGTH]
     );
-}
-
-/**
- * The segments of MagicString's `hires` source map as offsets, without computing the map: per
- * character (line breaks included) for unedited chunks, at the start and at each further line
- * start for edited ones. Run-length encoded: run `r` stands for the `length[r]` segments
- * `generated[r] + i` → `original[r] + i`, an unedited chunk is one run. Uses MagicString's chunk
- * list, which isn't public API (MagicString is bundled, so the version is fixed; the span map
- * tests cover it).
- */
-function getHiresRuns(str: MagicString) {
-    const generated: number[] = [];
-    const original: number[] = [];
-    const length: number[] = [];
-    const magicString = str as unknown as { intro: string; firstChunk: Chunk };
-    let position = magicString.intro.length;
-    for (let chunk: Chunk | null = magicString.firstChunk; chunk; chunk = chunk.next) {
-        position += chunk.intro.length;
-        const content = chunk.content;
-        if (chunk.edited) {
-            if (content.length) {
-                generated.push(position);
-                original.push(chunk.start);
-                length.push(1);
-                let lineEnd = content.indexOf('\n');
-                while (lineEnd !== -1 && lineEnd < content.length - 1) {
-                    generated.push(position + lineEnd + 1);
-                    original.push(chunk.start);
-                    length.push(1);
-                    lineEnd = content.indexOf('\n', lineEnd + 1);
-                }
-            }
-        } else if (content.length) {
-            generated.push(position);
-            original.push(chunk.start);
-            length.push(content.length);
-        }
-        position += content.length + chunk.outro.length;
-    }
-    return { generated, original, length };
-}
-
-interface Chunk {
-    start: number;
-    intro: string;
-    content: string;
-    outro: string;
-    edited: boolean;
-    next: Chunk | null;
 }
 
 type Range = [start: number, end: number];
