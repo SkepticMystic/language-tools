@@ -110,6 +110,13 @@ function startMapper(env = {}) {
         dispose() {
             connection.dispose();
             child.kill();
+        },
+        /** Ends the input, like TypeScript closing the connection, and waits for the exit */
+        async close() {
+            connection.dispose();
+            const exited = new Promise((resolve) => child.once('exit', resolve));
+            child.stdin.end();
+            await exited;
         }
     };
 }
@@ -478,6 +485,8 @@ describe('transform cache (SVELTE_TS_CONTENT_MAPPER_CACHE)', () => {
                     })
                 );
             }
+            // The cache writes are asynchronous: the process exits once they are done
+            await mapper.close();
             return { results, loadedTypeScripts: mapper.loadedTypeScripts() };
         } finally {
             mapper.dispose();
@@ -511,23 +520,29 @@ describe('transform cache (SVELTE_TS_CONTENT_MAPPER_CACHE)', () => {
             assert.deepEqual(hit.results, first.results);
             assert.deepEqual(hit.loadedTypeScripts, []);
 
-            // Another content, file name, mode or compiler option is a miss, with the uncached result
-            const misses = await run(project, variants, env);
-            assert.deepEqual(misses.results, uncached.results);
-            assert.ok(misses.loadedTypeScripts.length > 0);
-            const entries = await waitForEntries(cache, variants.length - 1);
-            // The edited content replaced the entry of its file, the other variants added entries
-            assert.equal(entries.length, variants.length - 1);
-            const again = await run(project, variants.slice(1), env);
-            assert.deepEqual(again.results, uncached.results.slice(1));
-            assert.deepEqual(again.loadedTypeScripts, []);
+            // Another content, file name, mode or compiler option is a miss, with the uncached
+            // result, and then a hit
+            for (const [i, variant] of variants.entries()) {
+                if (i === 0) {
+                    continue;
+                }
+                const miss = await run(project, [variant], env);
+                assert.deepEqual(miss.results, [uncached.results[i]]);
+                assert.ok(miss.loadedTypeScripts.length > 0);
+                const again = await run(project, [variant], env);
+                assert.deepEqual(again.results, [uncached.results[i]]);
+                assert.deepEqual(again.loadedTypeScripts, []);
+            }
+            // A new result replaces the one of its file: one entry per file
+            const entries = await waitForEntries(cache, 2);
+            assert.equal(entries.length, 2);
 
             // An unreadable entry is a miss
             for (const entry of entries) {
                 fs.writeFileSync(entry, 'garbage');
             }
-            const corrupted = await run(project, variants.slice(1), env);
-            assert.deepEqual(corrupted.results, uncached.results.slice(1));
+            const corrupted = await run(project, variants.slice(2, 3), env);
+            assert.deepEqual(corrupted.results, uncached.results.slice(2, 3));
             assert.ok(corrupted.loadedTypeScripts.length > 0);
         }
     );

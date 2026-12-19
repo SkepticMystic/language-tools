@@ -133,12 +133,13 @@ function startServer() {
                 ),
                 noSvelteComponentTyped: !isSvelte3
             };
-            // Everything the result depends on but the content: the options, and in
-            // `context.fingerprint` which Svelte and TypeScript make it
-            const cacheKey = transformCache && JSON.stringify([context.fingerprint, options]);
-            const contentHash = transformCache && hash(content);
+            // One entry per file of a project, made from the content, the options and (in
+            // `context.fingerprint`) Svelte and TypeScript
+            const cacheSlot = JSON.stringify([project?.params.configFileName ?? '', fileName]);
+            const cacheInputs =
+                transformCache && hash(JSON.stringify([context.fingerprint, options]), content);
             if (transformCache) {
-                const cached = transformCache.get<TransformResult>(cacheKey!, contentHash!);
+                const cached = transformCache.get<TransformResult>(cacheSlot, cacheInputs!);
                 if (cached) {
                     return cached;
                 }
@@ -163,7 +164,7 @@ function startServer() {
             };
             // Not a result that warned: a cached one would not warn again
             if (transformCache && !spanMapIssues) {
-                transformCache.set(cacheKey!, contentHash!, result);
+                transformCache.set(cacheSlot, cacheInputs!, result);
             }
             return result;
         } catch (error: any) {

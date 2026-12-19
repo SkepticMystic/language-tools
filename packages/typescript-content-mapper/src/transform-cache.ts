@@ -11,21 +11,21 @@ import path from 'node:path';
 export const CACHE_ENV = 'SVELTE_TS_CONTENT_MAPPER_CACHE';
 
 /** Bump when the stored format or the meaning of a key part changes */
-const FORMAT = 'svelte-ts-content-mapper-cache-1';
+const FORMAT = 'svelte-ts-content-mapper-cache-2';
 
 export interface TransformCache {
-    /** The stored result for `key`, if it was stored for the content with this `hash` */
-    get<T>(key: string, contentHash: string): T | undefined;
-    /** Stores `result` for `key` and the content with this `hash` (asynchronously) */
-    set(key: string, contentHash: string, result: unknown): void;
+    /** The result stored in `slot`, if it was made from these `inputs` */
+    get<T>(slot: string, inputs: string): T | undefined;
+    /** Stores `result`, made from `inputs`, in `slot` (asynchronously) */
+    set(slot: string, inputs: string, result: unknown): void;
 }
 
 /**
- * One file per key (everything a transform depends on except the content: the Svelte and
- * TypeScript versions, the options and the file name), holding the hash of the content it was made
- * for and the result. An edit of a file replaces its entry, so the cache doesn't grow with edits;
- * entries of deleted files stay. The entries are in a directory per `codeFingerprint` (the code of
- * the mapper and svelte2tsx): the directories of other code are removed, in the background.
+ * One file per slot (a file of a project), holding the hash of the inputs it was made from (the
+ * content, the options, Svelte and TypeScript) and the result. A new result for a slot replaces
+ * the old one, so the cache doesn't grow with edits or upgrades; entries of deleted files stay.
+ * The entries are in a directory per `codeFingerprint` (the code of the mapper and svelte2tsx):
+ * the directories of other code are removed, in the background.
  *
  * Writes go to a temporary file that is renamed, so a reader (another process, or this one after
  * TS killed it mid-write) sees a whole entry or none. Anything unreadable is a miss.
@@ -39,17 +39,17 @@ export function createTransformCache(root: string, codeFingerprint: string): Tra
     } catch {
         // a miss on every read, failed writes are ignored
     }
-    const entryFile = (key: string) => path.join(dir, hash(codeFingerprint, key) + '.json');
+    const entryFile = (slot: string) => path.join(dir, hash(slot) + '.json');
     return {
-        get(key, contentHash) {
+        get(slot, inputs) {
             let text: string;
             try {
-                text = fs.readFileSync(entryFile(key), 'utf-8');
+                text = fs.readFileSync(entryFile(slot), 'utf-8');
             } catch {
                 return undefined;
             }
             const newline = text.indexOf('\n');
-            if (newline < 0 || text.slice(0, newline) !== contentHash) {
+            if (newline < 0 || text.slice(0, newline) !== hash(codeFingerprint, inputs)) {
                 return undefined;
             }
             try {
@@ -58,9 +58,9 @@ export function createTransformCache(root: string, codeFingerprint: string): Tra
                 return undefined;
             }
         },
-        set(key, contentHash, result) {
-            const file = entryFile(key);
-            const text = contentHash + '\n' + JSON.stringify(result);
+        set(slot, inputs, result) {
+            const file = entryFile(slot);
+            const text = hash(codeFingerprint, inputs) + '\n' + JSON.stringify(result);
             const temp = `${file}.${process.pid}.${++tempCounter}.tmp`;
             fs.writeFile(temp, text, (error) => {
                 if (error) {
