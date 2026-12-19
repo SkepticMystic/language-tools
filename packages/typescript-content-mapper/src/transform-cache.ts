@@ -5,7 +5,7 @@ import path from 'node:path';
 
 /**
  * A directory for an on-disk cache of transform results, for runs of short-lived TypeScript
- * processes (svelte-check sets it for `--incremental`). TypeScript has no cache of its own for
+ * processes (svelte-check sets it for incremental runs). TypeScript has no cache of its own for
  * mapped files: it parses every file of a program on every run, so it asks for every Svelte file
  * again even when nothing changed.
  */

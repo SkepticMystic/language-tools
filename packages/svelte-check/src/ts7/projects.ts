@@ -84,8 +84,8 @@ export function resolveCompiler(pkg: TypeScript7Package): ResolvedCompiler {
     return { bin, nodeScript, packageDirectory, pkg };
 }
 
-function compilerEnv(compiler: ResolvedCompiler): NodeJS.ProcessEnv {
-    return {
+function compilerEnv(compiler: ResolvedCompiler, args: readonly string[]): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {
         // The pipeline sets its Svelte config override just before getDiagnostics.
         ...process.env,
         PATH: path.dirname(process.execPath) + path.delimiter + (process.env.PATH ?? ''),
@@ -94,6 +94,17 @@ function compilerEnv(compiler: ResolvedCompiler): NodeJS.ProcessEnv {
         // Unlike editors, svelte-check must report template parse errors, just like its TS6 path.
         SVELTE_TS_CONTENT_MAPPER_EMIT_ON_TEMPLATE_ERROR: 'false'
     };
+    // TypeScript parses every file of the program on every run, also an incremental one, so it
+    // asks the content mapper for every Svelte file again: on an incremental run, the mapper keeps
+    // its results next to TypeScript's buildinfo. A value the user set is kept.
+    const buildInfo = args.indexOf('--tsBuildInfoFile');
+    if (args.includes('--incremental') && buildInfo >= 0) {
+        env.SVELTE_TS_CONTENT_MAPPER_CACHE ??= path.join(
+            path.dirname(args[buildInfo + 1]),
+            'content-mapper'
+        );
+    }
+    return env;
 }
 
 function buildInfoPath(
@@ -152,7 +163,7 @@ export function spawnCompiler(
     const command = compiler.nodeScript ? process.execPath : compiler.bin;
     const child = spawn(command, compiler.nodeScript ? [compiler.bin, ...args] : args, {
         cwd: path.dirname(tsconfig),
-        env: compilerEnv(compiler),
+        env: compilerEnv(compiler, args),
         stdio: ['ignore', 'pipe', 'pipe']
     });
     return { child, command };
