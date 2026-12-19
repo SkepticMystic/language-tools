@@ -164,8 +164,6 @@ export class SvelteCheckTs7 {
         // the `typescript` package may be TypeScript 7), and Svelte 5 parses TypeScript itself.
         // This applies to the whole process (the shared config loader).
         configLoader.setFallbackWithoutTypeScript(true);
-        // Not once per Svelte file
-        cacheSvelteImports();
         const resolvedConfigPath = options.configPath && resolve(options.configPath);
         configLoader.setExplicitConfigScope(
             resolvedConfigPath
@@ -185,6 +183,8 @@ export class SvelteCheckTs7 {
      */
     async getDiagnostics(): Promise<SvelteCheckFileDiagnostics[]> {
         this.options.diagnosticCache?.beginRun?.();
+        // Not once per Svelte file
+        cacheSvelteImports();
         const run: CheckRun = { speculativeBudget: new SpeculativeDiagnosticsBudget() };
         // Building the first program takes a while (the content mapper transforms every Svelte
         // file). Meanwhile, give Svelte diagnostics a bounded head start below the root tsconfig.

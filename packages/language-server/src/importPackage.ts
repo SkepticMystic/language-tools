@@ -19,13 +19,13 @@ export function setIsTrusted(_isTrusted: boolean) {
 let svelteByPath: Map<string, typeof svelte> | undefined;
 
 /**
- * From now on, resolve the Svelte compiler once per path (`Document` passes its directory).
- * Node.js doesn't cache resolutions of packages with `exports` like `svelte`, so each one walks
- * up the directory tree. For checks of many files (svelte-check). A long-running server
- * shouldn't: it would keep using a Svelte that was since reinstalled at another location.
+ * From now on, resolve the Svelte compiler once per path (`Document` passes its directory), until
+ * the next call, which starts over. Node.js doesn't cache resolutions of packages with `exports`
+ * like `svelte`, so each one walks up the directory tree. For a check of many files: svelte-check
+ * calls it at the start of each run, so that a watching run sees a Svelte reinstalled since.
  */
 export function cacheSvelteImports(): void {
-    svelteByPath ??= new Map();
+    svelteByPath = new Map();
 }
 
 /**
