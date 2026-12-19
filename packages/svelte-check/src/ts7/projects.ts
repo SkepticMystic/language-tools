@@ -25,6 +25,8 @@ export interface Project {
     tsconfig: string;
     rawConfig: Config;
     referencedBy?: string;
+    /** false: rawConfig is the config file's own (plus inherited contentMappers), not --showConfig's */
+    configShown?: boolean;
 }
 
 interface CompilerResult {
@@ -209,23 +211,46 @@ export async function runShowConfig(compiler: ResolvedCompiler, project: Project
         }
         rawConfig = readConfig(project.tsconfig) ?? {};
     }
-    if (!('contentMappers' in rawConfig)) {
-        const mappers = inheritedMappers(project.tsconfig);
+    return withInheritedMappers(rawConfig, project.tsconfig);
+}
+
+/** Fills in `contentMappers` from the configs `config` extends, when it has none of its own */
+function withInheritedMappers(config: Config, tsconfig: string): Config {
+    if (!('contentMappers' in config)) {
+        const mappers = inheritedMappers(tsconfig);
         if (mappers !== undefined) {
-            rawConfig.contentMappers = mappers;
+            config.contentMappers = mappers;
         }
     }
-    return rawConfig;
+    return config;
+}
+
+/**
+ * A config's own `references`, read from its file: TypeScript never inherits `references` through
+ * `extends`, so a config file that parses and has none has no referenced projects. Then the check
+ * itself reports config errors, and --showConfig is only asked for if the metadata is needed
+ * (see createTypeScript7CliBackend). Undefined when the file must be shown by the compiler.
+ */
+function configWithoutReferences(project: Project): Config | undefined {
+    const config = readConfig(project.tsconfig);
+    return config && !('references' in config)
+        ? withInheritedMappers(config, project.tsconfig)
+        : undefined;
 }
 
 export async function discoverProjectGraph(
     compiler: ResolvedCompiler,
-    root: string
+    root: string,
+    options: { showConfigOnlyForReferences?: boolean } = {}
 ): Promise<Project[]> {
     const graph: Project[] = [{ tsconfig: root, rawConfig: {} }];
     const seen = new Set([configKey(root)]);
     for (const project of graph) {
-        project.rawConfig = await runShowConfig(compiler, project);
+        const unshown = options.showConfigOnlyForReferences
+            ? configWithoutReferences(project)
+            : undefined;
+        project.rawConfig = unshown ?? (await runShowConfig(compiler, project));
+        project.configShown = !unshown;
         for (const referenced of projectReferences(project)) {
             const key = configKey(referenced);
             if (!seen.has(key)) {
@@ -284,7 +309,9 @@ export function createTypeScript7CliBackend(
         if (disposed) {
             throw new SvelteCheckTs7Error('The TypeScript CLI backend has been disposed.');
         }
-        const graph = await discoverProjectGraph(compiler, root);
+        const graph = await discoverProjectGraph(compiler, root, {
+            showConfigOnlyForReferences: true
+        });
 
         const configs = graph.map((project) => project.tsconfig);
         // Patch each configured project's own Svelte before the compiler runs. A complete native
@@ -305,6 +332,17 @@ export function createTypeScript7CliBackend(
                     files: programFiles(checked.stdout, path.dirname(project.tsconfig)),
                     diagnostics: parseDiagnosticsOrThrow(checked, project)
                 });
+            }
+            // Without Svelte files, the effective contentMappers tell a missing content mapper
+            // from a project without components: ask the compiler for the configs it didn't show
+            if (!results.some((result) => result.files.some(isSvelteFile))) {
+                for (const [i, project] of graph.entries()) {
+                    if (!project.configShown) {
+                        project.rawConfig = await runShowConfig(compiler, project);
+                        project.configShown = true;
+                        results[i] = { ...results[i], rawConfig: project.rawConfig };
+                    }
+                }
             }
             const patched = await patchSvelteAmbientDeclarations(
                 [], // no need to search package.json next to tsconfig.json again
@@ -373,6 +411,10 @@ function runCompiler(
             }
         });
     });
+}
+
+function isSvelteFile(file: string): boolean {
+    return file.toLowerCase().endsWith('.svelte');
 }
 
 export function stripAnsi(text: string): string {
