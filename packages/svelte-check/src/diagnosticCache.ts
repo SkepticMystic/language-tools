@@ -64,39 +64,27 @@ export function createDiagnosticsCache(
     const initialContextKeys = new Map<string, string>();
     const blockedContexts = new Set<string>();
     const sourceSnapshots = new Map<string, string | undefined>();
-    // Context inputs (configs, lockfiles, package.json files of every ancestor directory) are the
-    // same for most contexts: the legacy backend has one context per directory, so without this
-    // a run reads and hashes the lockfile and probes the same missing files once per directory.
-    // Cleared with `contextKeys`, so each run still sees the inputs as they are at its start.
-    const inputContents = new Map<string, string | undefined>();
-    const inputHashes = new Map<string, string>();
-    const readInput = (file: string) => {
-        if (!inputContents.has(file)) inputContents.set(file, readFile(file));
-        return inputContents.get(file);
-    };
-    const inputExists = new Map<string, boolean>();
-    const isExistingFile = (file: string) => {
-        let exists = inputExists.get(file);
-        if (exists === undefined) {
-            exists = fs.existsSync(file) && fs.statSync(file).isFile();
-            inputExists.set(file, exists);
-        }
-        return exists;
-    };
-    const hashInput = (file: string) => {
-        let value = inputHashes.get(file);
-        if (value === undefined) {
-            value = hash(readInput(file) ?? '<missing>');
-            inputHashes.set(file, value);
-        }
-        return value;
-    };
     const relative = (file: string) => path.relative(workspacePath, file).replace(/\\/g, '/');
     const hash = (text: string) => createHash('sha256').update(text).digest('hex');
     const fingerprint = (file: string) => {
         const content = readFile(file);
         return content !== undefined ? hash(content) : undefined;
     };
+    // The legacy backend has a context per directory, keyed all at once at the start of its one
+    // run, and their inputs are mostly the same configs, lockfiles and package.json files of the
+    // ancestor directories: read each once. TS7 has a context per config group, keyed when the
+    // group shows up during a run, so it reads the inputs as they are then.
+    const memoized = <T>(compute: (file: string) => T): ((file: string) => T) => {
+        if (backend !== 'legacy') return compute;
+        const values = new Map<string, T>();
+        return (file) => {
+            if (!values.has(file)) values.set(file, compute(file));
+            return values.get(file)!;
+        };
+    };
+    const readInput = memoized(readFile);
+    const isExistingFile = memoized((file) => fs.existsSync(file) && fs.statSync(file).isFile());
+    const hashInput = memoized((file) => hash(readFile(file) ?? '<missing>'));
     const clone = (diagnostics: Diagnostic[]): Diagnostic[] =>
         JSON.parse(JSON.stringify(diagnostics));
 
@@ -192,9 +180,6 @@ export function createDiagnosticsCache(
     return {
         beginRun() {
             contextKeys.clear();
-            inputContents.clear();
-            inputHashes.clear();
-            inputExists.clear();
             sourceSnapshots.clear();
             prune();
         },

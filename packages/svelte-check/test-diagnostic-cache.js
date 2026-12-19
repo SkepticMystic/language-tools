@@ -423,6 +423,32 @@ if (process.argv[2] === '--child') {
         assert.ok(fs.readFileSync(counter, 'utf8').length > count.length);
     });
 
+    test('a context first used later in a run sees the inputs as they are then', (t) => {
+        const { root, file } = fixture(t);
+        const config = (runes) =>
+            file('svelte.config.js', `module.exports = { compilerOptions: { runes: ${runes} } };`);
+        config(false);
+        // Two projects below the same Svelte config, keyed at different times of one run
+        const contextOf = (dir) =>
+            context(root, {
+                project: file(`${dir}/tsconfig.json`, '{}'),
+                configDirectory: path.join(root, dir)
+            });
+        const [a, b] = [contextOf('a'), contextOf('b')];
+        const component = file('b/App.svelte', '<p>b</p>');
+        const cache = createDiagnosticsCache(root);
+        cache.beginRun();
+        cache.get(file('a/App.svelte', '<p>a</p>'), a);
+        config(true);
+        assert.equal(cache.get(component, b), undefined);
+        cache.set(component, b, [warning]);
+        cache.flush();
+        // The result belongs to the edited config
+        assert.deepEqual(createDiagnosticsCache(root).get(component, b), [warning]);
+        config(false);
+        assert.equal(createDiagnosticsCache(root).get(component, b), undefined);
+    });
+
     test('does not cache results if source changes while asynchronous diagnostics are running', (t) => {
         const { root, file } = fixture(t);
         const component = file('App.svelte', '<p>old</p>');
