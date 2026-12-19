@@ -393,7 +393,7 @@ export function programFiles(output: string, cwd: string): string[] {
         ) {
             // Tens of thousands of lines: skip `path.resolve` where it is the identity
             files.add(
-                path.sep === '/' && line[0] === '/' && !UNNORMALIZED_POSIX_PATH.test(line)
+                path.sep === '/' && !UNNORMALIZED_POSIX_PATH.test(line)
                     ? line
                     : path.resolve(cwd, line)
             );

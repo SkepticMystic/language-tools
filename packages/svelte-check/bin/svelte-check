@@ -1,9 +1,5 @@
 #!/usr/bin/env node
 
-// Node.js 22.1+: reuse the compiled code of svelte-check's large bundle across runs, like `tsc`
-try {
-    require('node:module').enableCompileCache?.();
-} catch {
-    // optional
-}
+// Node.js 22.8+: reuse the compiled code of svelte-check's large bundle across runs, like `tsc`
+require('node:module').enableCompileCache?.();
 require('../dist/src/index.js');
