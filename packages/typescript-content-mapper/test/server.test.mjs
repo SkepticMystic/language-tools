@@ -553,15 +553,17 @@ describe('transform cache (SVELTE_TS_CONTENT_MAPPER_CACHE)', () => {
         async () => {
             const project = createTs7Project({ 'tsconfig.json': '{}' });
             const cache = path.join(createProject({}), 'cache');
-            const other = path.join(cache, '0123456789abcdef');
+            const other = path.join(cache, 'mapper-0123456789abcdef');
             writeFile(path.join(other, 'entry.json'), 'x');
-            writeFile(path.join(cache, 'not-a-version', 'entry.json'), 'x');
-            await run(project, [{}], { SVELTE_TS_CONTENT_MAPPER_CACHE: cache });
-            for (let i = 0; i < 200 && fs.existsSync(other); i++) {
-                await new Promise((resolve) => setTimeout(resolve, 25));
+            // Not the cache's: e.g. another tool's, in a directory the user chose
+            for (const name of ['0123456789abcdef', 'not-a-version']) {
+                writeFile(path.join(cache, name, 'entry.json'), 'x');
             }
+            await run(project, [{}], { SVELTE_TS_CONTENT_MAPPER_CACHE: cache });
             assert.equal(fs.existsSync(other), false);
-            assert.ok(fs.existsSync(path.join(cache, 'not-a-version', 'entry.json')));
+            for (const name of ['0123456789abcdef', 'not-a-version']) {
+                assert.ok(fs.existsSync(path.join(cache, name, 'entry.json')));
+            }
         }
     );
 

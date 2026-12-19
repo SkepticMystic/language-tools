@@ -13,6 +13,10 @@ export const CACHE_ENV = 'SVELTE_TS_CONTENT_MAPPER_CACHE';
 /** Bump when the stored format or the meaning of a key part changes */
 const FORMAT = 'svelte-ts-content-mapper-cache-2';
 
+/** The cache's directories in the root, one per `codeFingerprint`; other names are left alone */
+const DIR_PREFIX = 'mapper-';
+const DIR_NAME = /^mapper-[0-9a-f]{16}$/;
+
 export interface TransformCache {
     /** The result stored in `slot`, if it was made from these `inputs` */
     get<T>(slot: string, inputs: string): T | undefined;
@@ -31,7 +35,7 @@ export interface TransformCache {
  * TS killed it mid-write) sees a whole entry or none. Anything unreadable is a miss.
  */
 export function createTransformCache(root: string, codeFingerprint: string): TransformCache {
-    const name = codeFingerprint.slice(0, 16);
+    const name = DIR_PREFIX + codeFingerprint.slice(0, 16);
     const dir = path.join(root, name);
     try {
         fs.mkdirSync(dir, { recursive: true });
@@ -82,7 +86,7 @@ let tempCounter = 0;
 function removeOtherVersions(root: string, keep: string) {
     fs.readdir(root, (error, names) => {
         for (const other of error ? [] : names) {
-            if (other !== keep && /^[0-9a-f]{16}$/.test(other)) {
+            if (other !== keep && DIR_NAME.test(other)) {
                 fs.rm(path.join(root, other), { recursive: true, force: true }, () => {});
             }
         }
