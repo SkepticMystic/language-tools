@@ -3,4 +3,4 @@
 'svelte-check': patch
 ---
 
-perf: cache content mapper results on disk for `svelte-check --tsgo --incremental`
+perf: cache content mapper results on disk for incremental `svelte-check --tsgo` runs
