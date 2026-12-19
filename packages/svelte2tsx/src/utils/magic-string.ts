@@ -111,7 +111,7 @@ export function getHiresRuns(str: MagicString) {
         }
         position += content.length + chunk.outro.length;
     }
-    return { generated, original, length: lengths };
+    return { generated, original, lengths };
 }
 
 /**

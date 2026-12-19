@@ -245,161 +245,134 @@ export class SpanMapGenerator {
     private deriveMappings(str: MagicString, generatedCode: string): SpanMapping[] {
         const mappings: SpanMapping[] = [];
         const runs = getHiresRuns(str);
-        const runCount = runs.length.length;
+        const runCount = runs.lengths.length;
         const ignored = [...this.ignoreMappings].sort((a, b) => a - b);
 
         let current: SpanMapping | undefined;
-        // The position in the hires segments: segment `offset` of run `run`
+        // The next segment: segment `offset` of run `run`
         let run = 0;
         let offset = 0;
-        // The segment before it, if any
-        let hasPrevious = false;
-        let previousOriginal = 0;
-        let previousGenerated = 0;
         while (run < runCount) {
-            const runLength = runs.length[run];
-            const originalStart = runs.original[run] + offset;
-            const generatedStart = runs.generated[run] + offset;
+            const runOriginal = runs.original[run];
+            const runGenerated = runs.generated[run];
+            const runLength = runs.lengths[run];
+            const originalStart = runOriginal + offset;
+            const generatedStart = runGenerated + offset;
+            // Whether the previous segment is the character right before this one, on both sides
+            const followsPrevious =
+                offset > 0 ||
+                (run > 0 &&
+                    runs.original[run - 1] + runs.lengths[run - 1] === runOriginal &&
+                    runs.generated[run - 1] + runs.lengths[run - 1] === runGenerated);
+            // This segment and the following ones of its run up to the next ignored position (none
+            // if this one is ignored). Only unedited runs have more than one segment: consecutive
+            // characters, the same on both sides, which extend what the first one starts or extends.
+            const count =
+                Math.min(firstAtOrAfter(ignored, originalStart), runOriginal + runLength) -
+                originalStart;
+            offset += Math.max(count, 1);
+            if (offset === runLength) {
+                run++;
+                offset = 0;
+            }
 
-            // Inside an unedited chunk, each character after the first one extends a Verbatim
-            // `current` (see below: the same character, right after the previous one) up to the
-            // next ignored position. Do that at once instead of character by character.
-            if (offset > 0 && current && current[4] === SpanMapKind.Verbatim) {
-                const end = Math.min(
-                    firstAtOrAfter(ignored, originalStart),
-                    runs.original[run] + runLength
-                );
-                const count = end - originalStart;
-                if (count > 0) {
-                    current[GENERATE_LENGTH] += count;
-                    current[ORIGINAL_LENGTH] += count;
-                    hasPrevious = true;
-                    previousOriginal = end - 1;
-                    previousGenerated = generatedStart + count - 1;
-                    offset += count;
-                    if (offset === runLength) {
-                        run++;
-                        offset = 0;
+            if (count === 0) {
+                // An ignored position
+                current = undefined;
+                continue;
+            }
+            const sourceSpan = this.spans.get(originalStart);
+
+            const sourceChar = str.original.charCodeAt(originalStart);
+            const sameChar = generatedCode.charCodeAt(generatedStart) === sourceChar;
+
+            if (sourceSpan && !sameChar) {
+                // An edited first character with something prepended (`"on:click`): the
+                // prepended text becomes an atom, the rest of the span stays verbatim
+                if (run < runCount) {
+                    const nextOriginalStart = runs.original[run] + offset;
+                    const nextGeneratedStart = runs.generated[run] + offset;
+                    if (
+                        nextOriginalStart === originalStart + 1 &&
+                        generatedCode.charCodeAt(nextGeneratedStart - 1) === sourceChar &&
+                        generatedCode.charCodeAt(nextGeneratedStart) ===
+                            str.original.charCodeAt(nextOriginalStart)
+                    ) {
+                        const prependLength = nextGeneratedStart - generatedStart - 1;
+                        if (prependLength > 0) {
+                            mappings.push([
+                                generatedStart,
+                                prependLength,
+                                originalStart,
+                                0,
+                                SpanMapKind.Atom
+                            ]);
+                        }
+                        current = [
+                            nextGeneratedStart - 1,
+                            2,
+                            originalStart,
+                            2,
+                            SpanMapKind.Verbatim
+                        ];
+                        addFlag(current, sourceSpan.features);
+                        mappings.push(current);
+                        // The next segment is part of it
+                        if (++offset === runs.lengths[run]) {
+                            run++;
+                            offset = 0;
+                        }
+                        continue;
                     }
+                }
+                // The same for a one-character span (`"v` for the attribute `v`, where the next
+                // segment follows generated text): without it the whole `"v` is one atom, and the
+                // position after `v` has no exact mapping (no completions at `<Child v|`)
+                if (
+                    sourceSpan.end === originalStart + 1 &&
+                    generatedCode.charCodeAt(generatedStart) === QUOTE &&
+                    generatedCode.charCodeAt(generatedStart + 1) === sourceChar
+                ) {
+                    mappings.push([generatedStart, 1, originalStart, 0, SpanMapKind.Atom]);
+                    current = [generatedStart + 1, 1, originalStart, 1, SpanMapKind.Verbatim];
+                    addFlag(current, sourceSpan.features);
+                    mappings.push(current);
                     continue;
                 }
             }
 
-            // How many segments this step handles (the next one, too, for a prepended edit)
-            let handled = 1;
-            step: {
-                if (this.ignoreMappings.has(originalStart)) {
-                    current = undefined;
-                    break step;
+            if (current && sameChar && followsPrevious) {
+                if (!isAfterAtom(current, generatedStart, originalStart)) {
+                    current[GENERATE_LENGTH] += count;
+                    current[ORIGINAL_LENGTH] += count;
+                    continue;
                 }
-                const sourceSpan = this.spans.get(originalStart);
-
-                const sourceChar = str.original.charCodeAt(originalStart);
-                const sameChar = generatedCode.charCodeAt(generatedStart) === sourceChar;
-
-                if (sourceSpan && !sameChar) {
-                    // An edited first character with something prepended (`"on:click`): the
-                    // prepended text becomes an atom, the rest of the span stays verbatim
-                    const hasNext = offset + 1 < runLength || run + 1 < runCount;
-                    if (hasNext) {
-                        const nextOriginalStart =
-                            offset + 1 < runLength ? originalStart + 1 : runs.original[run + 1];
-                        const nextGeneratedStart =
-                            offset + 1 < runLength ? generatedStart + 1 : runs.generated[run + 1];
-                        if (
-                            nextOriginalStart === originalStart + 1 &&
-                            generatedCode.charCodeAt(nextGeneratedStart - 1) === sourceChar &&
-                            generatedCode.charCodeAt(nextGeneratedStart) ===
-                                str.original.charCodeAt(nextOriginalStart)
-                        ) {
-                            const prependLength = nextGeneratedStart - generatedStart - 1;
-                            if (prependLength > 0) {
-                                mappings.push([
-                                    generatedStart,
-                                    prependLength,
-                                    originalStart,
-                                    0,
-                                    SpanMapKind.Atom
-                                ]);
-                            }
-                            current = [
-                                nextGeneratedStart - 1,
-                                2,
-                                originalStart,
-                                2,
-                                SpanMapKind.Verbatim
-                            ];
-                            addFlag(current, sourceSpan.features);
-                            handled = 2;
-                            mappings.push(current);
-                            break step;
-                        }
-                    }
-                    // The same for a one-character span (`"v` for the attribute `v`, where the next
-                    // segment follows generated text): without it the whole `"v` is one atom, and the
-                    // position after `v` has no exact mapping (no completions at `<Child v|`)
-                    if (
-                        sourceSpan.end === originalStart + 1 &&
-                        generatedCode.charCodeAt(generatedStart) === QUOTE &&
-                        generatedCode.charCodeAt(generatedStart + 1) === sourceChar
-                    ) {
-                        mappings.push([generatedStart, 1, originalStart, 0, SpanMapKind.Atom]);
-                        current = [generatedStart + 1, 1, originalStart, 1, SpanMapKind.Verbatim];
-                        addFlag(current, sourceSpan.features);
-                        mappings.push(current);
-                        break step;
-                    }
-                }
-
+                // The authored text after a one-character edit (`"` → `<` before the generics)
+                // becomes its own Verbatim segment below; as part of the atom, a position in it
+                // would map to the start of the atom (no completions, hover, rename there).
+                // Declaration mode drops the edit's atom (`current`): TS's declaration maps reject
+                // a Verbatim position that touches an atom as ambiguous, which would drop the first
+                // token (`T`). Elsewhere the atom stays, for diagnostics on the edit.
                 if (
-                    current &&
-                    sameChar &&
-                    hasPrevious &&
-                    originalStart === previousOriginal + 1 &&
-                    generatedStart === previousGenerated + 1
+                    this.declarationMode &&
+                    mappings[mappings.length - 1] === current &&
+                    current[0] + current[GENERATE_LENGTH] === generatedStart
                 ) {
-                    if (!isAfterAtom(current, generatedStart, originalStart)) {
-                        current[GENERATE_LENGTH]++;
-                        current[ORIGINAL_LENGTH]++;
-                        break step;
-                    }
-                    // The authored text after a one-character edit (`"` → `<` before the generics)
-                    // becomes its own Verbatim segment below; as part of the atom, a position in it
-                    // would map to the start of the atom (no completions, hover, rename there).
-                    // Declaration mode drops the edit's atom (`current`): TS's declaration maps reject
-                    // a Verbatim position that touches an atom as ambiguous, which would drop the first
-                    // token (`T`). Elsewhere the atom stays, for diagnostics on the edit.
-                    if (
-                        this.declarationMode &&
-                        mappings[mappings.length - 1] === current &&
-                        current[0] + current[GENERATE_LENGTH] === generatedStart
-                    ) {
-                        mappings.pop();
-                    }
-                }
-
-                // An atom covers the whole first code point on each side, so that it doesn't end inside
-                // a surrogate pair (text that starts with an emoji)
-                current = [
-                    generatedStart,
-                    sameChar ? 1 : codePointLength(generatedCode, generatedStart),
-                    originalStart,
-                    sameChar ? 1 : codePointLength(str.original, originalStart),
-                    sameChar ? SpanMapKind.Verbatim : SpanMapKind.Atom
-                ];
-                addFlag(current, sourceSpan?.features);
-                mappings.push(current);
-            }
-
-            for (let i = 0; i < handled && run < runCount; i++) {
-                hasPrevious = true;
-                previousOriginal = runs.original[run] + offset;
-                previousGenerated = runs.generated[run] + offset;
-                if (++offset === runs.length[run]) {
-                    run++;
-                    offset = 0;
+                    mappings.pop();
                 }
             }
+
+            // An atom covers the whole first code point on each side, so that it doesn't end inside
+            // a surrogate pair (text that starts with an emoji)
+            current = [
+                generatedStart,
+                sameChar ? count : codePointLength(generatedCode, generatedStart),
+                originalStart,
+                sameChar ? count : codePointLength(str.original, originalStart),
+                sameChar ? SpanMapKind.Verbatim : SpanMapKind.Atom
+            ];
+            addFlag(current, sourceSpan?.features);
+            mappings.push(current);
         }
 
         return mappings;
