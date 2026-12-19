@@ -105,37 +105,47 @@ export function hash(...parts: string[]): string {
 }
 
 /**
- * Identifies the code that makes the results: the contents of the JavaScript files of the given
- * package directories (top level and `dist/`), so that a rebuilt svelte2tsx or mapper (also an
- * unreleased one, whose version doesn't change) doesn't reuse old results; and the package.json
- * of their dependencies, so that a dependency of a different version doesn't either.
+ * Identifies the code that makes the results: the given package directories and their installed
+ * `dependencies`, each by its package.json and the size and modification time of its JavaScript
+ * files (top level and `dist/`). So a rebuilt svelte2tsx or mapper (also an unreleased one, whose
+ * version doesn't change) or a dependency of another version doesn't reuse old results.
  */
 export function fingerprintCode(packageDirs: string[]): string {
-    const hasher = crypto.createHash('sha256');
-    hasher.update(FORMAT);
-    for (const dir of [...packageDirs, ...packageDirs.flatMap(dependencyDirs)]) {
+    // Real paths: svelte2tsx is one of the given directories and a dependency of the mapper
+    const dirs = new Set(
+        [...packageDirs, ...packageDirs.flatMap(dependencyDirs)].map((dir) => fs.realpathSync(dir))
+    );
+    const parts = [FORMAT];
+    for (const dir of dirs) {
+        parts.push(dir, readOrEmpty(path.join(dir, 'package.json')));
         for (const sub of ['', 'dist']) {
-            let names: string[];
-            try {
-                names = fs.readdirSync(path.join(dir, sub)).sort();
-            } catch {
-                continue;
-            }
-            for (const name of names) {
-                if (!/\.(c|m)?js$/.test(name) && name !== 'package.json') {
-                    continue;
-                }
-                const file = path.join(dir, sub, name);
-                try {
-                    hasher.update(`\0${file}\0`);
-                    hasher.update(fs.readFileSync(file) as Uint8Array);
-                } catch {
-                    // not a file
+            for (const name of readdirOrEmpty(path.join(dir, sub))) {
+                const stats = /\.[cm]?js$/.test(name)
+                    ? fs.statSync(path.join(dir, sub, name), { throwIfNoEntry: false })
+                    : undefined;
+                if (stats?.isFile()) {
+                    parts.push(`${sub}/${name}:${stats.size}:${stats.mtimeMs}`);
                 }
             }
         }
     }
-    return hasher.digest('hex');
+    return hash(...parts);
+}
+
+function readOrEmpty(file: string): string {
+    try {
+        return fs.readFileSync(file, 'utf-8');
+    } catch {
+        return '';
+    }
+}
+
+function readdirOrEmpty(dir: string): string[] {
+    try {
+        return fs.readdirSync(dir).sort();
+    } catch {
+        return [];
+    }
 }
 
 /** The directories of the installed `dependencies` of the package in `dir` */
@@ -147,6 +157,7 @@ function dependencyDirs(dir: string): string[] {
     } catch {
         return [];
     }
+    // Not `require.resolve('<name>/package.json')`: a package's `exports` may not allow it
     const lookupPaths = createRequire(path.join(dir, 'package.json')).resolve.paths;
     return dependencies.flatMap((name) => {
         const found = (lookupPaths(name) ?? [])
