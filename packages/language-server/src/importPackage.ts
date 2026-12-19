@@ -12,20 +12,6 @@ let isTrusted = true;
 
 export function setIsTrusted(_isTrusted: boolean) {
     isTrusted = _isTrusted;
-    svelteByPath?.clear();
-}
-
-/** Svelte compilers by the path they were resolved from, see `cacheSvelteImports` */
-let svelteByPath: Map<string, typeof svelte> | undefined;
-
-/**
- * From now on, resolve the Svelte compiler once per path (`Document` passes its directory), until
- * the next call, which starts over. Node.js doesn't cache resolutions of packages with `exports`
- * like `svelte`, so each one walks up the directory tree. For a check of many files: svelte-check
- * calls it at the start of each run, so that a watching run sees a Svelte reinstalled since.
- */
-export function cacheSvelteImports(): void {
-    svelteByPath = new Map();
 }
 
 /**
@@ -72,16 +58,14 @@ export function importPrettier(fromPath: string): typeof prettier {
 }
 
 export function importSvelte(fromPath: string): typeof svelte {
-    const cached = svelteByPath?.get(fromPath);
-    if (cached) {
-        return cached;
-    }
     const pkg = getPackageInfo('svelte', fromPath);
     const main = resolve(pkg.path, 'compiler');
     Logger.debug('Using Svelte v' + pkg.version.full, 'from', main);
-    const compiler = dynamicRequire(pkg.version.major === 4 ? main + '.cjs' : main);
-    svelteByPath?.set(fromPath, compiler);
-    return compiler;
+    if (pkg.version.major === 4) {
+        return dynamicRequire(main + '.cjs');
+    } else {
+        return dynamicRequire(main);
+    }
 }
 
 /** Can throw because no fallback guaranteed */

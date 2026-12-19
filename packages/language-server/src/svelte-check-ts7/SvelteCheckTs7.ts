@@ -6,7 +6,7 @@ import { WorkspaceFolder } from 'vscode-languageserver-protocol';
 import { Document, DocumentManager } from '../lib/documents';
 import { configLoader, SvelteConfig } from '../lib/documents/configLoader';
 import { FileSystemProvider } from '../lib/FileSystemProvider';
-import { cacheSvelteImports } from '../importPackage';
+import { importSvelte } from '../importPackage';
 import { Logger } from '../logger';
 import { LSConfigManager } from '../ls-config';
 import { CSSPlugin } from '../plugins/css/CSSPlugin';
@@ -131,6 +131,21 @@ export class SvelteCheckTs7 {
     private readonly workspaceFolders: WorkspaceFolder[];
     private readonly cssServices: ReturnType<typeof createLanguageServices> | undefined;
     /** Per Svelte config (the same object for all projects with the same config file) */
+    /**
+     * The Svelte compilers of the documents, by directory: Node.js doesn't cache resolutions of
+     * packages with `exports` like `svelte`, so each one walks up the directory tree. New for each
+     * run, so that a watching run sees a Svelte reinstalled since.
+     */
+    private readonly svelteCompilers = new Map<string, ReturnType<typeof importSvelte>>();
+    private readonly loadSvelte = (filePath: string) => {
+        const directory = filePath ? dirname(filePath) : '';
+        let compiler = this.svelteCompilers.get(directory);
+        if (!compiler) {
+            compiler = importSvelte(directory);
+            this.svelteCompilers.set(directory, compiler);
+        }
+        return compiler;
+    };
     private readonly configGroups = new Map<SvelteConfig, SvelteConfigGroup>();
     /** Per directory whose Svelte config was looked up (normalized path). */
     private readonly configGroupsByDirectory = new Map<string, Promise<SvelteConfigGroup>>();
@@ -183,8 +198,7 @@ export class SvelteCheckTs7 {
      */
     async getDiagnostics(): Promise<SvelteCheckFileDiagnostics[]> {
         this.options.diagnosticCache?.beginRun?.();
-        // Not once per Svelte file
-        cacheSvelteImports();
+        this.svelteCompilers.clear();
         const run: CheckRun = { speculativeBudget: new SpeculativeDiagnosticsBudget() };
         // Building the first program takes a while (the content mapper transforms every Svelte
         // file). Meanwhile, give Svelte diagnostics a bounded head start below the root tsconfig.
@@ -725,7 +739,8 @@ export class SvelteCheckTs7 {
 
     private createConfigGroup(config: SvelteConfig): SvelteConfigGroup {
         const docManager = new DocumentManager(
-            (textDocument) => new Document(textDocument.uri, textDocument.text, false, config)
+            (textDocument) =>
+                new Document(textDocument.uri, textDocument.text, false, config, this.loadSvelte)
         );
         const pluginHost = new PluginHost(docManager);
         // No HTMLPlugin, it does not provide diagnostics

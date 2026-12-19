@@ -1,4 +1,3 @@
-import { dirname } from 'path';
 import { urlToPath } from '../../utils';
 import { WritableDocument } from './DocumentBase';
 import { extractScriptTags, extractStyleTag, extractTemplateTag, TagInformation } from './utils';
@@ -40,12 +39,14 @@ export class Document extends WritableDocument {
     /**
      * @param fixedConfig The Svelte config to use instead of the one `configLoader` finds for the
      * file, e.g. the one of the file's TypeScript project
+     * @param loadSvelte Loads the Svelte compiler for the file's path, instead of `importSvelte`
      */
     constructor(
         public url: string,
         public content: string,
         skipConfigLoading = false,
-        private readonly fixedConfig?: SvelteConfig
+        private readonly fixedConfig?: SvelteConfig,
+        private readonly loadSvelte?: (filePath: string) => ReturnType<typeof importSvelte>
     ) {
         super();
         if (fixedConfig) {
@@ -65,10 +66,7 @@ export class Document extends WritableDocument {
 
     private getCompiler() {
         if (!this._compiler) {
-            const filePath = this.getFilePath();
-            // Resolves like the file itself (a file has no node_modules), and lets
-            // `cacheSvelteImports` resolve once per directory instead of once per file
-            this._compiler = importSvelte(filePath ? dirname(filePath) : '');
+            this._compiler = (this.loadSvelte ?? importSvelte)(this.getFilePath() || '');
         }
         return this._compiler;
     }
