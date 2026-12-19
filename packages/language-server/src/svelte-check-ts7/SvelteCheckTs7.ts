@@ -411,63 +411,22 @@ export class SvelteCheckTs7 {
             }
         }
 
-        // Not async per file: most of the (tens of thousands of) files need no work at all
-        const fileResult = ([key, { fileName, tsconfigs }]: [string, ProgramFile]):
-            | SvelteCheckFileDiagnostics
-            | Promise<SvelteCheckFileDiagnostics> => {
-            if (!shouldCheckFile(fileName)) {
-                return { filePath: fileName, text: '', diagnostics: [] };
-            }
+        // Not async per file: most of the (tens of thousands of) files need no work at all. The
+        // others are filled in in place. `diagnosticsByFile` only has files that are checked.
+        const result: SvelteCheckFileDiagnostics[] = [];
+        const pending: Promise<unknown>[] = [];
+        for (const [key, file] of files) {
             const byProject = diagnosticsByFile.get(key);
-            if (!isSvelteFile(fileName)) {
-                const diagnostics = byProject
-                    ? dedupeLspDiagnostics(
-                          [...byProject.values()].flat().map((entry) => entry.diagnostic)
-                      )
-                    : [];
-                return {
-                    filePath: fileName,
-                    text: diagnostics.length ? readFileSync(fileName, 'utf-8') : '',
-                    diagnostics
-                };
+            const index = result.push({ filePath: file.fileName, text: '', diagnostics: [] }) - 1;
+            if (isSvelteFile(file.fileName) ? shouldCheckFile(file.fileName) : byProject) {
+                pending.push(
+                    this.getCliFileDiagnostics(key, file, byProject, groupsByTsconfig).then(
+                        (fileResult) => (result[index] = fileResult)
+                    )
+                );
             }
-            return this.collectSvelteFileDiagnostics(
-                fileName,
-                tsconfigs,
-                groupsByTsconfig,
-                async () =>
-                    (
-                        await Promise.all(
-                            tsconfigs.map(async (tsconfig) => {
-                                const raw = byProject?.get(tsconfig);
-                                if (!raw?.length) {
-                                    // Nothing to post-process: don't parse the document
-                                    return [];
-                                }
-                                const group = groupsByTsconfig.get(tsconfig)!;
-                                return postProcessCliSvelteDiagnostics(
-                                    this.getDocument(group, fileName),
-                                    raw,
-                                    {
-                                        svelteDiagnostics: (await group.diagnostics.get(key)) ?? []
-                                    }
-                                );
-                            })
-                        )
-                    ).flat()
-            );
-        };
-        // A throw becomes a rejection, as in an async function: an exception escaping `map` would
-        // leave the promises of the files before it without a handler
-        const result = await Promise.all(
-            [...files].map((file) => {
-                try {
-                    return fileResult(file);
-                } catch (error) {
-                    return Promise.reject(error);
-                }
-            })
-        );
+        }
+        await Promise.all(pending);
         for (const [filePath, diagnostics] of projectDiagnostics) {
             result.push(toFileResult(filePath, dedupeLspDiagnostics(diagnostics)));
         }
@@ -585,6 +544,45 @@ export class SvelteCheckTs7 {
             run
         );
         return groupsByTsconfig;
+    }
+
+    /** The diagnostics of a program file of the CLI's check: a Svelte file, or one with diagnostics */
+    private async getCliFileDiagnostics(
+        key: string,
+        { fileName, tsconfigs }: ProgramFile,
+        byProject: Map<string, SvelteCheckTs7CliDiagnostic[]> | undefined,
+        groupsByTsconfig: ReadonlyMap<string, SvelteConfigGroup>
+    ): Promise<SvelteCheckFileDiagnostics> {
+        if (!isSvelteFile(fileName)) {
+            return toFileResult(
+                fileName,
+                dedupeLspDiagnostics(
+                    [...(byProject?.values() ?? [])].flat().map((entry) => entry.diagnostic)
+                )
+            );
+        }
+        return this.collectSvelteFileDiagnostics(
+            fileName,
+            tsconfigs,
+            groupsByTsconfig,
+            async () => {
+                const diagnostics: Diagnostic[] = [];
+                for (const tsconfig of tsconfigs) {
+                    const raw = byProject?.get(tsconfig);
+                    if (!raw) {
+                        // Nothing to post-process: don't parse the document
+                        continue;
+                    }
+                    const group = groupsByTsconfig.get(tsconfig)!;
+                    diagnostics.push(
+                        ...postProcessCliSvelteDiagnostics(this.getDocument(group, fileName), raw, {
+                            svelteDiagnostics: (await group.diagnostics.get(key)) ?? []
+                        })
+                    );
+                }
+                return diagnostics;
+            }
+        );
     }
 
     /**
