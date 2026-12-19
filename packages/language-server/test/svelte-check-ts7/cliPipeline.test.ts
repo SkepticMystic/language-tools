@@ -126,6 +126,39 @@ const contentMappers = [{ package: '@sveltejs/ts-content-mapper' }];
         check = undefined;
     });
 
+    it('rejects, leaving no rejection unhandled, when a file with diagnostics is gone', async () => {
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown) => unhandled.push(reason);
+        process.on('unhandledRejection', onUnhandled);
+        try {
+            // Deleted after the check, e.g. by a branch switch while watching
+            const svelteFile = join(root, 'app/App.svelte');
+            const tsFile = join(root, 'app/gone.ts');
+            check = new SvelteCheckTs7(dirname(tsconfig), {
+                tsconfig,
+                cli: {
+                    async getDiagnostics() {
+                        return [
+                            project(
+                                [svelteFile, tsFile],
+                                [
+                                    { filePath: svelteFile, diagnostic: diagnostic(2322) },
+                                    { filePath: tsFile, diagnostic: diagnostic(2322) }
+                                ]
+                            )
+                        ];
+                    }
+                },
+                diagnosticSources: ['js']
+            });
+            await assert.rejects(check.getDiagnostics(), /ENOENT/);
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            assert.deepStrictEqual(unhandled, []);
+        } finally {
+            process.off('unhandledRejection', onUnhandled);
+        }
+    });
+
     it('retains config errors when the config is imported as JSON and JS diagnostics are disabled', async () => {
         const configError = diagnostic(5023, 'Unknown compiler option');
         check = new SvelteCheckTs7(dirname(tsconfig), {

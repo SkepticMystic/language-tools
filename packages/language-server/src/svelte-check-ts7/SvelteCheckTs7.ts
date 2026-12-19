@@ -398,50 +398,60 @@ export class SvelteCheckTs7 {
         }
 
         // Not async per file: most of the (tens of thousands of) files need no work at all
-        const result = await Promise.all(
-            [...files].map(([key, { fileName, tsconfigs }]) => {
-                if (!shouldCheckFile(fileName)) {
-                    return { filePath: fileName, text: '', diagnostics: [] };
-                }
-                const byProject = diagnosticsByFile.get(key);
-                if (!isSvelteFile(fileName)) {
-                    const diagnostics = byProject
-                        ? dedupeLspDiagnostics(
-                              [...byProject.values()].flat().map((entry) => entry.diagnostic)
-                          )
-                        : [];
-                    return {
-                        filePath: fileName,
-                        text: diagnostics.length ? readFileSync(fileName, 'utf-8') : '',
-                        diagnostics
-                    };
-                }
-                return this.collectSvelteFileDiagnostics(
-                    fileName,
-                    tsconfigs,
-                    groupsByTsconfig,
-                    async () =>
-                        (
-                            await Promise.all(
-                                tsconfigs.map(async (tsconfig) => {
-                                    const raw = byProject?.get(tsconfig);
-                                    if (!raw?.length) {
-                                        // Nothing to post-process: don't parse the document
-                                        return [];
+        const fileResult = ([key, { fileName, tsconfigs }]: [string, ProgramFile]):
+            | SvelteCheckFileDiagnostics
+            | Promise<SvelteCheckFileDiagnostics> => {
+            if (!shouldCheckFile(fileName)) {
+                return { filePath: fileName, text: '', diagnostics: [] };
+            }
+            const byProject = diagnosticsByFile.get(key);
+            if (!isSvelteFile(fileName)) {
+                const diagnostics = byProject
+                    ? dedupeLspDiagnostics(
+                          [...byProject.values()].flat().map((entry) => entry.diagnostic)
+                      )
+                    : [];
+                return {
+                    filePath: fileName,
+                    text: diagnostics.length ? readFileSync(fileName, 'utf-8') : '',
+                    diagnostics
+                };
+            }
+            return this.collectSvelteFileDiagnostics(
+                fileName,
+                tsconfigs,
+                groupsByTsconfig,
+                async () =>
+                    (
+                        await Promise.all(
+                            tsconfigs.map(async (tsconfig) => {
+                                const raw = byProject?.get(tsconfig);
+                                if (!raw?.length) {
+                                    // Nothing to post-process: don't parse the document
+                                    return [];
+                                }
+                                const group = groupsByTsconfig.get(tsconfig)!;
+                                return postProcessCliSvelteDiagnostics(
+                                    this.getDocument(group, fileName),
+                                    raw,
+                                    {
+                                        svelteDiagnostics: (await group.diagnostics.get(key)) ?? []
                                     }
-                                    const group = groupsByTsconfig.get(tsconfig)!;
-                                    return postProcessCliSvelteDiagnostics(
-                                        this.getDocument(group, fileName),
-                                        raw,
-                                        {
-                                            svelteDiagnostics:
-                                                (await group.diagnostics.get(key)) ?? []
-                                        }
-                                    );
-                                })
-                            )
-                        ).flat()
-                );
+                                );
+                            })
+                        )
+                    ).flat()
+            );
+        };
+        // A throw becomes a rejection, as in an async function: an exception escaping `map` would
+        // leave the promises of the files before it without a handler
+        const result = await Promise.all(
+            [...files].map((file) => {
+                try {
+                    return fileResult(file);
+                } catch (error) {
+                    return Promise.reject(error);
+                }
             })
         );
         for (const [filePath, diagnostics] of projectDiagnostics) {
