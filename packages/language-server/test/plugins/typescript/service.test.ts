@@ -827,7 +827,11 @@ describe('service', () => {
             assert.ok(
                 lang
                     .getSemanticDiagnostics(svelteFilePath)
-                    .some((d) => d.code === 2322 && d.messageText.toString().includes('string'))
+                    .some(
+                        (d) =>
+                            d.code === 2322 &&
+                            ts.flattenDiagnosticMessageText(d.messageText, '\n').includes('string')
+                    )
             );
         }
     });

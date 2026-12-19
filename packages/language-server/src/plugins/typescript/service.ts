@@ -1145,19 +1145,9 @@ async function createLanguageService(
         }
 
         // Used by typescript-auto-import-cache to create a lean language service for package.json auto-import.
-        // The registry only hands out source files parsed in its own JSDoc parsing mode.
+        // Its host falls back to ours, so it has our `jsDocParsingMode`, as the registry requires.
         const createLanguageServiceForAutoImportProvider = (host: ts.LanguageServiceHost) =>
-            ts.createLanguageService(
-                jsDocParsingMode === undefined
-                    ? host
-                    : new Proxy(host, {
-                          get: (target, key, receiver) =>
-                              key === 'jsDocParsingMode'
-                                  ? jsDocParsingMode
-                                  : Reflect.get(target, key, receiver)
-                      }),
-                documentRegistry
-            );
+            ts.createLanguageService(host, documentRegistry);
 
         return createProject(host, createLanguageServiceForAutoImportProvider, {
             compilerOptions: compilerOptions,
