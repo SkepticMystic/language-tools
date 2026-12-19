@@ -6,6 +6,7 @@ import { WorkspaceFolder } from 'vscode-languageserver-protocol';
 import { Document, DocumentManager } from '../lib/documents';
 import { configLoader, SvelteConfig } from '../lib/documents/configLoader';
 import { FileSystemProvider } from '../lib/FileSystemProvider';
+import { importSvelte } from '../importPackage';
 import { Logger } from '../logger';
 import { LSConfigManager } from '../ls-config';
 import { CSSPlugin } from '../plugins/css/CSSPlugin';
@@ -130,6 +131,21 @@ export class SvelteCheckTs7 {
     private readonly workspaceFolders: WorkspaceFolder[];
     private readonly cssServices: ReturnType<typeof createLanguageServices> | undefined;
     /** Per Svelte config (the same object for all projects with the same config file) */
+    /**
+     * The Svelte compilers of the documents, by directory: Node.js doesn't cache resolutions of
+     * packages with `exports` like `svelte`, so each one walks up the directory tree. New for each
+     * run, so that a watching run sees a Svelte reinstalled since.
+     */
+    private readonly svelteCompilers = new Map<string, ReturnType<typeof importSvelte>>();
+    private readonly loadSvelte = (filePath: string) => {
+        const directory = filePath ? dirname(filePath) : '';
+        let compiler = this.svelteCompilers.get(directory);
+        if (!compiler) {
+            compiler = importSvelte(directory);
+            this.svelteCompilers.set(directory, compiler);
+        }
+        return compiler;
+    };
     private readonly configGroups = new Map<SvelteConfig, SvelteConfigGroup>();
     /** Per directory whose Svelte config was looked up (normalized path). */
     private readonly configGroupsByDirectory = new Map<string, Promise<SvelteConfigGroup>>();
@@ -182,6 +198,7 @@ export class SvelteCheckTs7 {
      */
     async getDiagnostics(): Promise<SvelteCheckFileDiagnostics[]> {
         this.options.diagnosticCache?.beginRun?.();
+        this.svelteCompilers.clear();
         const run: CheckRun = { speculativeBudget: new SpeculativeDiagnosticsBudget() };
         // Building the first program takes a while (the content mapper transforms every Svelte
         // file). Meanwhile, give Svelte diagnostics a bounded head start below the root tsconfig.
@@ -394,45 +411,22 @@ export class SvelteCheckTs7 {
             }
         }
 
-        const result = await Promise.all(
-            [...files].map(async ([key, { fileName, tsconfigs }]) => {
-                if (!shouldCheckFile(fileName)) {
-                    return { filePath: fileName, text: '', diagnostics: [] };
-                }
-                const byProject = diagnosticsByFile.get(key);
-                if (!isSvelteFile(fileName)) {
-                    const diagnostics = dedupeLspDiagnostics(
-                        [...(byProject?.values() ?? [])].flat().map((entry) => entry.diagnostic)
-                    );
-                    return {
-                        filePath: fileName,
-                        text: diagnostics.length ? readFileSync(fileName, 'utf-8') : '',
-                        diagnostics
-                    };
-                }
-                return this.collectSvelteFileDiagnostics(
-                    fileName,
-                    tsconfigs,
-                    groupsByTsconfig,
-                    async () =>
-                        (
-                            await Promise.all(
-                                tsconfigs.map(async (tsconfig) => {
-                                    const group = groupsByTsconfig.get(tsconfig)!;
-                                    return postProcessCliSvelteDiagnostics(
-                                        this.getDocument(group, fileName),
-                                        byProject?.get(tsconfig) ?? [],
-                                        {
-                                            svelteDiagnostics:
-                                                (await group.diagnostics.get(key)) ?? []
-                                        }
-                                    );
-                                })
-                            )
-                        ).flat()
+        // Not async per file: most of the (tens of thousands of) files need no work at all. The
+        // others are filled in in place. `diagnosticsByFile` only has files that are checked.
+        const result: SvelteCheckFileDiagnostics[] = [];
+        const pending: Promise<unknown>[] = [];
+        for (const [key, file] of files) {
+            const byProject = diagnosticsByFile.get(key);
+            const index = result.push({ filePath: file.fileName, text: '', diagnostics: [] }) - 1;
+            if (isSvelteFile(file.fileName) ? shouldCheckFile(file.fileName) : byProject) {
+                pending.push(
+                    this.getCliFileDiagnostics(key, file, byProject, groupsByTsconfig).then(
+                        (fileResult) => (result[index] = fileResult)
+                    )
                 );
-            })
-        );
+            }
+        }
+        await Promise.all(pending);
         for (const [filePath, diagnostics] of projectDiagnostics) {
             result.push(toFileResult(filePath, dedupeLspDiagnostics(diagnostics)));
         }
@@ -552,6 +546,45 @@ export class SvelteCheckTs7 {
         return groupsByTsconfig;
     }
 
+    /** The diagnostics of a program file of the CLI's check: a Svelte file, or one with diagnostics */
+    private async getCliFileDiagnostics(
+        key: string,
+        { fileName, tsconfigs }: ProgramFile,
+        byProject: Map<string, SvelteCheckTs7CliDiagnostic[]> | undefined,
+        groupsByTsconfig: ReadonlyMap<string, SvelteConfigGroup>
+    ): Promise<SvelteCheckFileDiagnostics> {
+        if (!isSvelteFile(fileName)) {
+            return toFileResult(
+                fileName,
+                dedupeLspDiagnostics(
+                    [...(byProject?.values() ?? [])].flat().map((entry) => entry.diagnostic)
+                )
+            );
+        }
+        return this.collectSvelteFileDiagnostics(
+            fileName,
+            tsconfigs,
+            groupsByTsconfig,
+            async () => {
+                const diagnostics: Diagnostic[] = [];
+                for (const tsconfig of tsconfigs) {
+                    const raw = byProject?.get(tsconfig);
+                    if (!raw) {
+                        // Nothing to post-process: don't parse the document
+                        continue;
+                    }
+                    const group = groupsByTsconfig.get(tsconfig)!;
+                    diagnostics.push(
+                        ...postProcessCliSvelteDiagnostics(this.getDocument(group, fileName), raw, {
+                            svelteDiagnostics: (await group.diagnostics.get(key)) ?? []
+                        })
+                    );
+                }
+                return diagnostics;
+            }
+        );
+    }
+
     /**
      * Collects Svelte/CSS diagnostics from all containing config groups together with TypeScript
      * diagnostics for one Svelte file, reporting identical diagnostics once.
@@ -568,10 +601,12 @@ export class SvelteCheckTs7 {
             groups.map(async (group) => (await group.diagnostics.get(key)) ?? [])
         );
         const tsDiagnostics = await getTypeScriptDiagnostics();
+        const diagnostics = dedupeLspDiagnostics([...svelteDiagnostics.flat(), ...tsDiagnostics]);
         return {
             filePath,
-            text: this.getDocument(groups[0], filePath).getText(),
-            diagnostics: dedupeLspDiagnostics([...svelteDiagnostics.flat(), ...tsDiagnostics])
+            // Only output with diagnostics needs the text. Don't parse a document just for it.
+            text: diagnostics.length ? this.getDocument(groups[0], filePath).getText() : '',
+            diagnostics
         };
     }
 
@@ -702,7 +737,8 @@ export class SvelteCheckTs7 {
 
     private createConfigGroup(config: SvelteConfig): SvelteConfigGroup {
         const docManager = new DocumentManager(
-            (textDocument) => new Document(textDocument.uri, textDocument.text, false, config)
+            (textDocument) =>
+                new Document(textDocument.uri, textDocument.text, false, config, this.loadSvelte)
         );
         const pluginHost = new PluginHost(docManager);
         // No HTMLPlugin, it does not provide diagnostics

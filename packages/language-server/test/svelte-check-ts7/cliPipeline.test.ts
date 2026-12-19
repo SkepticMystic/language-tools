@@ -126,6 +126,39 @@ const contentMappers = [{ package: '@sveltejs/ts-content-mapper' }];
         check = undefined;
     });
 
+    it('rejects, leaving no rejection unhandled, when a file with diagnostics is gone', async () => {
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown) => unhandled.push(reason);
+        process.on('unhandledRejection', onUnhandled);
+        try {
+            // Deleted after the check, e.g. by a branch switch while watching
+            const svelteFile = join(root, 'app/App.svelte');
+            const tsFile = join(root, 'app/gone.ts');
+            check = new SvelteCheckTs7(dirname(tsconfig), {
+                tsconfig,
+                cli: {
+                    async getDiagnostics() {
+                        return [
+                            project(
+                                [svelteFile, tsFile],
+                                [
+                                    { filePath: svelteFile, diagnostic: diagnostic(2322) },
+                                    { filePath: tsFile, diagnostic: diagnostic(2322) }
+                                ]
+                            )
+                        ];
+                    }
+                },
+                diagnosticSources: ['js']
+            });
+            await assert.rejects(check.getDiagnostics(), /ENOENT/);
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            assert.deepStrictEqual(unhandled, []);
+        } finally {
+            process.off('unhandledRejection', onUnhandled);
+        }
+    });
+
     it('retains config errors when the config is imported as JSON and JS diagnostics are disabled', async () => {
         const configError = diagnostic(5023, 'Unknown compiler option');
         check = new SvelteCheckTs7(dirname(tsconfig), {
@@ -194,12 +227,21 @@ const contentMappers = [{ package: '@sveltejs/ts-content-mapper' }];
         const initial = await check.getDiagnostics();
         assert.ok(initial[0].diagnostics.some((entry) => entry.code === 'a11y_missing_attribute'));
         assert.ok(initial[0].diagnostics.every((entry) => entry.code !== 2322));
-        writeFileSync(component, '<p>Updated</p>');
+        writeFileSync(component, '<p>Updated</p><img src="updated.png">');
         assert.deepStrictEqual(await check.getDiagnostics(), initial);
         check.fileChanged(component, 'changed');
         const updated = await check.getDiagnostics();
-        assert.strictEqual(updated[0].text, '<p>Updated</p>');
-        assert.deepStrictEqual(updated[0].diagnostics, []);
+        assert.strictEqual(updated[0].text, '<p>Updated</p><img src="updated.png">');
+        assert.deepStrictEqual(
+            updated[0].diagnostics.map((entry) => entry.range.start.character),
+            [14]
+        );
+        writeFileSync(component, '<p>Updated</p>');
+        check.fileChanged(component, 'changed');
+        // Without diagnostics, no text: like TS/JS files, the document isn't even parsed for it
+        assert.deepStrictEqual(await check.getDiagnostics(), [
+            { filePath: component, text: '', diagnostics: [] }
+        ]);
     });
 
     for (const diagnosticSources of [undefined, ['js'] as const]) {

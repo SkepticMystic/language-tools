@@ -39,12 +39,14 @@ export class Document extends WritableDocument {
     /**
      * @param fixedConfig The Svelte config to use instead of the one `configLoader` finds for the
      * file, e.g. the one of the file's TypeScript project
+     * @param loadSvelte Loads the Svelte compiler for the file's path, instead of `importSvelte`
      */
     constructor(
         public url: string,
         public content: string,
         skipConfigLoading = false,
-        private readonly fixedConfig?: SvelteConfig
+        private readonly fixedConfig?: SvelteConfig,
+        private readonly loadSvelte?: (filePath: string) => ReturnType<typeof importSvelte>
     ) {
         super();
         if (fixedConfig) {
@@ -64,7 +66,7 @@ export class Document extends WritableDocument {
 
     private getCompiler() {
         if (!this._compiler) {
-            this._compiler = importSvelte(this.getFilePath() || '');
+            this._compiler = (this.loadSvelte ?? importSvelte)(this.getFilePath() || '');
         }
         return this._compiler;
     }
