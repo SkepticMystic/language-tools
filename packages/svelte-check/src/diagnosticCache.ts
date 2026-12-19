@@ -70,6 +70,21 @@ export function createDiagnosticsCache(
         const content = readFile(file);
         return content !== undefined ? hash(content) : undefined;
     };
+    // The legacy backend has a context per directory, keyed all at once at the start of its one
+    // run, and their inputs are mostly the same configs, lockfiles and package.json files of the
+    // ancestor directories: read each once. TS7 has a context per config group, keyed when the
+    // group shows up during a run, so it reads the inputs as they are then.
+    const memoized = <T>(compute: (file: string) => T): ((file: string) => T) => {
+        if (backend !== 'legacy') return compute;
+        const values = new Map<string, T>();
+        return (file) => {
+            if (!values.has(file)) values.set(file, compute(file));
+            return values.get(file)!;
+        };
+    };
+    const readInput = memoized(readFile);
+    const isExistingFile = memoized((file) => fs.existsSync(file) && fs.statSync(file).isFile());
+    const hashInput = memoized((file) => hash(readFile(file) ?? '<missing>'));
     const clone = (diagnostics: Diagnostic[]): Diagnostic[] =>
         JSON.parse(JSON.stringify(diagnostics));
 
@@ -111,7 +126,7 @@ export function createDiagnosticsCache(
         for (const input of pending) {
             if (scanned.has(input)) continue;
             scanned.add(input);
-            const imports = (readFile(input) ?? '').matchAll(
+            const imports = (readInput(input) ?? '').matchAll(
                 /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*(?:\(\s*)?)['"](\.[^'"]+)['"]/g
             );
             for (const match of imports) {
@@ -122,7 +137,7 @@ export function createDiagnosticsCache(
                     ...IMPORT_EXTENSIONS.map((ext) => path.join(base, 'index' + ext))
                 ]) {
                     inputs.add(candidate);
-                    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+                    if (isExistingFile(candidate)) {
                         pending.push(candidate);
                     }
                 }
@@ -133,7 +148,7 @@ export function createDiagnosticsCache(
                 'svelte-check-diagnostics-v1',
                 backend,
                 identity,
-                [...inputs].sort().map((input) => [input, hash(readFile(input) ?? '<missing>')])
+                [...inputs].sort().map((input) => [input, hashInput(input)])
             ])
         );
         const initial = initialContextKeys.get(identity);
