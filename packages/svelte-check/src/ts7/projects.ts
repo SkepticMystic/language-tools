@@ -292,13 +292,18 @@ export async function runShowConfig(compiler: ResolvedCompiler, project: Project
         }
         rawConfig = readConfig(project.tsconfig) ?? {};
     }
-    if (!('contentMappers' in rawConfig)) {
-        const mappers = inheritedMappers(project.tsconfig);
+    return withInheritedMappers(rawConfig, project.tsconfig);
+}
+
+/** Fills in `contentMappers` from the configs `config` extends, when it has none of its own */
+function withInheritedMappers(config: Config, tsconfig: string): Config {
+    if (!('contentMappers' in config)) {
+        const mappers = inheritedMappers(tsconfig);
         if (mappers !== undefined) {
-            rawConfig.contentMappers = mappers;
+            config.contentMappers = mappers;
         }
     }
-    return rawConfig;
+    return config;
 }
 
 /**
@@ -308,18 +313,10 @@ export async function runShowConfig(compiler: ResolvedCompiler, project: Project
  * (see createTypeScript7CliBackend). Undefined when the file must be shown by the compiler.
  */
 function configWithoutReferences(project: Project): Config | undefined {
-    assertConfigExists(project);
     const config = readConfig(project.tsconfig);
-    if (!config || 'references' in config) {
-        return undefined;
-    }
-    if (!('contentMappers' in config)) {
-        const mappers = inheritedMappers(project.tsconfig);
-        if (mappers !== undefined) {
-            config.contentMappers = mappers;
-        }
-    }
-    return config;
+    return config && !('references' in config)
+        ? withInheritedMappers(config, project.tsconfig)
+        : undefined;
 }
 
 export async function discoverProjectGraph(
@@ -411,20 +408,23 @@ export function createTypeScript7CliBackend(
                     project.tsconfig,
                     checkCompilerArgs(compiler, root, project, options)
                 );
-                const files = programFiles(checked.stdout, path.dirname(project.tsconfig));
-                const diagnostics = parseDiagnosticsOrThrow(checked, project);
-                // Without Svelte files, the effective contentMappers tell a missing content mapper
-                // from a project without components: ask the compiler, as before.
-                if (project.configShown === false && !files.some(isSvelteFile)) {
-                    project.rawConfig = await runShowConfig(compiler, project);
-                    project.configShown = true;
-                }
                 results.push({
                     tsconfig: project.tsconfig,
                     rawConfig: project.rawConfig,
-                    files,
-                    diagnostics
+                    files: programFiles(checked.stdout, path.dirname(project.tsconfig)),
+                    diagnostics: parseDiagnosticsOrThrow(checked, project)
                 });
+            }
+            // Without Svelte files, the effective contentMappers tell a missing content mapper
+            // from a project without components: ask the compiler for the configs it didn't show
+            if (!results.some((result) => result.files.some(isSvelteFile))) {
+                for (const [i, project] of graph.entries()) {
+                    if (!project.configShown) {
+                        project.rawConfig = await runShowConfig(compiler, project);
+                        project.configShown = true;
+                        results[i] = { ...results[i], rawConfig: project.rawConfig };
+                    }
+                }
             }
             const patched = await patchSvelteAmbientDeclarations(
                 [], // no need to search package.json next to tsconfig.json again
