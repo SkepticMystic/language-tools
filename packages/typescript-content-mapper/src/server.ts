@@ -283,6 +283,9 @@ async function createProjectContext(resolveTarget: string): Promise<ProjectConte
     );
     // Throws if there is no usable TypeScript; the transform then fails
     const typescript = findTypeScript(paths);
+    // The compiler file's size and time too, for a Svelte rebuilt or patched in place. TypeScript
+    // is identified by its version, as TypeScript's own incremental builds do.
+    const { size, mtimeMs } = fs.statSync(compilerPath);
     return {
         compiler,
         isSvelte3,
@@ -291,6 +294,8 @@ async function createProjectContext(resolveTarget: string): Promise<ProjectConte
         fingerprint: JSON.stringify([
             compilerPath,
             compiler.VERSION,
+            size,
+            mtimeMs,
             typescript.packageDir,
             typescript.version
         ])

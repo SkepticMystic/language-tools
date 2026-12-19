@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
 /**
@@ -106,12 +107,13 @@ export function hash(...parts: string[]): string {
 /**
  * Identifies the code that makes the results: the contents of the JavaScript files of the given
  * package directories (top level and `dist/`), so that a rebuilt svelte2tsx or mapper (also an
- * unreleased one, whose version doesn't change) doesn't reuse old results.
+ * unreleased one, whose version doesn't change) doesn't reuse old results; and the package.json
+ * of their dependencies, so that a dependency of a different version doesn't either.
  */
 export function fingerprintCode(packageDirs: string[]): string {
     const hasher = crypto.createHash('sha256');
     hasher.update(FORMAT);
-    for (const dir of packageDirs) {
+    for (const dir of [...packageDirs, ...packageDirs.flatMap(dependencyDirs)]) {
         for (const sub of ['', 'dist']) {
             let names: string[];
             try {
@@ -134,4 +136,22 @@ export function fingerprintCode(packageDirs: string[]): string {
         }
     }
     return hasher.digest('hex');
+}
+
+/** The directories of the installed `dependencies` of the package in `dir` */
+function dependencyDirs(dir: string): string[] {
+    let dependencies: string[];
+    try {
+        const packageJson = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf-8'));
+        dependencies = Object.keys(packageJson.dependencies ?? {});
+    } catch {
+        return [];
+    }
+    const lookupPaths = createRequire(path.join(dir, 'package.json')).resolve.paths;
+    return dependencies.flatMap((name) => {
+        const found = (lookupPaths(name) ?? [])
+            .map((nodeModules) => path.join(nodeModules, name))
+            .find((candidate) => fs.existsSync(path.join(candidate, 'package.json')));
+        return found ? [found] : [];
+    });
 }
