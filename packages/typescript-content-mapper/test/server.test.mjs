@@ -431,29 +431,11 @@ describe('mapper process: --config directory scope', () => {
 describe('transform cache (SVELTE_TS_CONTENT_MAPPER_CACHE)', () => {
     const content = '<script lang="ts">let { a }: { a: string } = $props();</script>{a}';
 
-    /** The directory of the entries (one per version of the mapper and svelte2tsx) */
-    function entryDir(cache) {
-        const dirs = fs.existsSync(cache) ? fs.readdirSync(cache) : [];
-        return dirs.length === 1 ? path.join(cache, dirs[0]) : undefined;
-    }
-
-    /**
-     * Waits until the mapper's asynchronous cache writes are done: `count` entries, no temp file.
-     * Returns the entry files.
-     */
-    async function waitForEntries(cache, count) {
-        for (let i = 0; i < 200; i++) {
-            const dir = entryDir(cache);
-            const names = dir ? fs.readdirSync(dir) : [];
-            if (
-                names.filter((n) => n.endsWith('.json')).length >= count &&
-                !names.some((n) => n.endsWith('.tmp'))
-            ) {
-                return names.filter((n) => n.endsWith('.json')).map((n) => path.join(dir, n));
-            }
-            await new Promise((resolve) => setTimeout(resolve, 25));
-        }
-        assert.fail(`no ${count} cache entries in ${cache}`);
+    /** The entry files (in the one directory, of this version of the mapper and svelte2tsx) */
+    function entryFiles(cache) {
+        const [dir, ...others] = fs.readdirSync(cache);
+        assert.deepEqual(others, []);
+        return fs.readdirSync(path.join(cache, dir)).map((name) => path.join(cache, dir, name));
     }
 
     /** One mapper process: opens the project with each request's options and transforms */
@@ -513,7 +495,7 @@ describe('transform cache (SVELTE_TS_CONTENT_MAPPER_CACHE)', () => {
             const first = await run(project, [variants[0]], env);
             assert.deepEqual(first.results, uncached.results.slice(0, 1));
             assert.ok(first.loadedTypeScripts.length > 0);
-            await waitForEntries(cache, 1);
+            assert.equal(entryFiles(cache).length, 1);
 
             // A hit doesn't load TypeScript (no `tsc --api` process)
             const hit = await run(project, [variants[0]], env);
@@ -522,10 +504,8 @@ describe('transform cache (SVELTE_TS_CONTENT_MAPPER_CACHE)', () => {
 
             // Another content, file name, mode or compiler option is a miss, with the uncached
             // result, and then a hit
-            for (const [i, variant] of variants.entries()) {
-                if (i === 0) {
-                    continue;
-                }
+            for (let i = 1; i < variants.length; i++) {
+                const variant = variants[i];
                 const miss = await run(project, [variant], env);
                 assert.deepEqual(miss.results, [uncached.results[i]]);
                 assert.ok(miss.loadedTypeScripts.length > 0);
@@ -534,7 +514,7 @@ describe('transform cache (SVELTE_TS_CONTENT_MAPPER_CACHE)', () => {
                 assert.deepEqual(again.loadedTypeScripts, []);
             }
             // A new result replaces the one of its file: one entry per file
-            const entries = await waitForEntries(cache, 2);
+            const entries = entryFiles(cache);
             assert.equal(entries.length, 2);
 
             // An unreadable entry is a miss
@@ -574,7 +554,6 @@ describe('transform cache (SVELTE_TS_CONTENT_MAPPER_CACHE)', () => {
         // accessors only change the output of legacy components
         const legacy = [{ text: '<script lang="ts">export let name: string;</script>{name}' }];
         const before = await run(project, legacy, env);
-        await waitForEntries(cache, 1);
         writeFile(
             path.join(project, 'svelte.config.js'),
             'export default { compilerOptions: { accessors: true } };'

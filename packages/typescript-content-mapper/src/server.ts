@@ -13,7 +13,7 @@ import {
 import { createMessageConnection } from 'vscode-jsonrpc';
 import { StreamMessageReader, StreamMessageWriter } from 'vscode-jsonrpc/node.js';
 import { loadProjectSvelteConfig, type SvelteCompilerOptions } from './svelte-config.js';
-import { CACHE_ENV, createTransformCache, fingerprintCode, hash } from './transform-cache.js';
+import { CACHE_ENV, createTransformCache, fingerprintCode } from './transform-cache.js';
 import { findTypeScript, type FoundTypeScript } from './typescript.js';
 
 // stdout is the protocol channel: only the message writer gets the real stdout. Everything else
@@ -114,7 +114,7 @@ function startServer() {
             const mode = project?.params.options?.mode === 'dts' ? 'dts' : 'ts';
             const options = {
                 filename: fileName,
-                isTsFile: 'infer' as const,
+                isTsFile: 'infer',
                 mode,
                 // Editors recover incomplete templates, but svelte-check and declaration emit
                 // report the parse error instead.
@@ -131,24 +131,25 @@ function startServer() {
                 isolatedDeclarations: Boolean(
                     project?.params.compilerOptions?.isolatedDeclarations
                 ),
+                // @ts-expect-error internal
                 noSvelteComponentTyped: !isSvelte3
-            };
-            // One entry per file of a project, made from the content, the options and (in
-            // `context.fingerprint`) Svelte and TypeScript
-            const cacheSlot = JSON.stringify([project?.params.configFileName ?? '', fileName]);
-            const cacheInputs =
-                transformCache && hash(JSON.stringify([context.fingerprint, options]), content);
-            if (transformCache) {
-                const cached = transformCache.get<TransformResult>(cacheSlot, cacheInputs!);
-                if (cached) {
-                    return cached;
-                }
+            } satisfies Omit<NonNullable<Parameters<typeof svelte2tsx>[1]>, 'typescript' | 'parse'>;
+            // One entry per file of a project, for the result of this content, these options and
+            // (in `context.fingerprint`) this Svelte and TypeScript
+            const cacheEntry = transformCache?.entry(
+                JSON.stringify([project?.params.configFileName ?? '', fileName]),
+                JSON.stringify([context.fingerprint, options]),
+                content
+            );
+            const cached = cacheEntry?.get<TransformResult>();
+            if (cached) {
+                return cached;
             }
             const res = await svelte2tsx(content, {
                 ...options,
                 typescript: await context.getTypeScript(),
                 parse: compiler.parse
-            } as Parameters<typeof svelte2tsx>[1]);
+            });
             // invalid segments or directives that svelte2tsx dropped (a bug), the rest still works
             const spanMapIssues: string[] | undefined = (res as any).spanMapIssues;
             if (spanMapIssues) {
@@ -163,8 +164,8 @@ function startServer() {
                 diagnostics: []
             };
             // Not a result that warned: a cached one would not warn again
-            if (transformCache && !spanMapIssues) {
-                transformCache.set(cacheSlot, cacheInputs!, result);
+            if (!spanMapIssues) {
+                cacheEntry?.set(result);
             }
             return result;
         } catch (error: any) {

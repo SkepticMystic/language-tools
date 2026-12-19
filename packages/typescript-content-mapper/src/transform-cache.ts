@@ -11,26 +11,33 @@ import path from 'node:path';
  */
 export const CACHE_ENV = 'SVELTE_TS_CONTENT_MAPPER_CACHE';
 
-/** Bump when the stored format or the meaning of a key part changes */
+/** Bump when the stored format or the meaning of an input changes */
 const FORMAT = 'svelte-ts-content-mapper-cache-2';
 
-/** The cache's directories in the root, one per `codeFingerprint`; other names are left alone */
+/** The cache's directories in the root, one per code fingerprint; other names are left alone */
 const DIR_PREFIX = 'mapper-';
-const DIR_NAME = /^mapper-[0-9a-f]{16}$/;
+const DIR_NAME = new RegExp(`^${DIR_PREFIX}[0-9a-f]{16}$`);
 
 export interface TransformCache {
-    /** The result stored in `slot`, if it was made from these `inputs` */
-    get<T>(slot: string, inputs: string): T | undefined;
-    /** Stores `result`, made from `inputs`, in `slot` (asynchronously) */
-    set(slot: string, inputs: string, result: unknown): void;
+    /**
+     * The entry of `slot` (a file of a project) for a result made from `inputs` (everything it
+     * depends on besides the code: the content, the options, Svelte and TypeScript)
+     */
+    entry(slot: string, ...inputs: string[]): CacheEntry;
+}
+
+export interface CacheEntry {
+    /** The stored result, if it was made from the same inputs */
+    get<T>(): T | undefined;
+    /** Stores the result, in place of the slot's old one (asynchronously) */
+    set(result: unknown): void;
 }
 
 /**
- * One file per slot (a file of a project), holding the hash of the inputs it was made from (the
- * content, the options, Svelte and TypeScript) and the result. A new result for a slot replaces
- * the old one, so the cache doesn't grow with edits or upgrades; entries of deleted files stay.
- * The entries are in a directory per `codeFingerprint` (the code of the mapper and svelte2tsx):
- * the directories of other code are removed, in the background.
+ * One file per slot, holding the hash of the inputs its result was made from, then the result. A
+ * new result for a slot replaces the old one, so the cache doesn't grow with edits or upgrades;
+ * entries of deleted files stay. The entries are in a directory per `codeFingerprint` (the code
+ * of the mapper and svelte2tsx): the directories of other code are removed, in the background.
  *
  * Writes go to a temporary file that is renamed, so a reader (another process, or this one after
  * TS killed it mid-write) sees a whole entry or none. Anything unreadable is a miss.
@@ -44,39 +51,30 @@ export function createTransformCache(root: string, codeFingerprint: string): Tra
     } catch {
         // a miss on every read, failed writes are ignored
     }
-    const entryFile = (slot: string) => path.join(dir, hash(slot) + '.json');
     return {
-        get(slot, inputs) {
-            let text: string;
-            try {
-                text = fs.readFileSync(entryFile(slot), 'utf-8');
-            } catch {
-                return undefined;
-            }
-            const newline = text.indexOf('\n');
-            if (newline < 0 || text.slice(0, newline) !== hash(codeFingerprint, inputs)) {
-                return undefined;
-            }
-            try {
-                return JSON.parse(text.slice(newline + 1));
-            } catch {
-                return undefined;
-            }
-        },
-        set(slot, inputs, result) {
-            const file = entryFile(slot);
-            const text = hash(codeFingerprint, inputs) + '\n' + JSON.stringify(result);
-            const temp = `${file}.${process.pid}.${++tempCounter}.tmp`;
-            fs.writeFile(temp, text, (error) => {
-                if (error) {
-                    return;
-                }
-                fs.rename(temp, file, (renameError) => {
-                    if (renameError) {
-                        fs.rm(temp, { force: true }, () => {});
+        entry(slot, ...inputs) {
+            const file = path.join(dir, hash(slot) + '.json');
+            const header = hash(...inputs) + '\n';
+            return {
+                get() {
+                    try {
+                        const text = fs.readFileSync(file, 'utf-8');
+                        return text.startsWith(header)
+                            ? JSON.parse(text.slice(header.length))
+                            : undefined;
+                    } catch {
+                        return undefined;
                     }
-                });
-            });
+                },
+                set(result) {
+                    const temp = `${file}.${process.pid}.${++tempCounter}.tmp`;
+                    fs.promises
+                        .writeFile(temp, header + JSON.stringify(result))
+                        .then(() => fs.promises.rename(temp, file))
+                        .catch(() => fs.promises.rm(temp, { force: true }))
+                        .catch(() => {});
+                }
+            };
         }
     };
 }
@@ -95,7 +93,7 @@ function removeOtherVersions(root: string, keep: string) {
 }
 
 /** Hashes the parts, unambiguously (each one is length-prefixed) */
-export function hash(...parts: string[]): string {
+function hash(...parts: string[]): string {
     const hasher = crypto.createHash('sha256');
     for (const part of parts) {
         hasher.update(`${part.length}:`);
