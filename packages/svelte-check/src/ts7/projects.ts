@@ -11,6 +11,7 @@ import type {
 import { parseTypeScriptDiagnostics } from './diagnostics';
 import { removeSvelteAmbientDeclarations } from './svelteTypes';
 import { getCacheDir } from '../incrementalManifest';
+import { findPackage } from '../typescriptVersions';
 import type { TypeScript7Package } from './typescript';
 
 export interface Config {
@@ -96,21 +97,74 @@ function compilerEnv(compiler: ResolvedCompiler): NodeJS.ProcessEnv {
     };
 }
 
+/**
+ * `<config hash>.<installs hash>.tsbuildinfo`, stable across processes. The installs are the
+ * compiler's, Svelte's (whose declarations are global) and svelte2tsx's (whose shims the content
+ * mapper references from every Svelte file). When a global declaration changes, TypeScript
+ * rechecks every file, and an incremental build also computes the declaration signature of every
+ * file, which costs more than starting over (tsrs 7.1: ~40% more CPU). So another install of any
+ * of them, a new version or a new pnpm directory, starts a new buildinfo instead, and
+ * `removeReplacedBuildInfo` deletes the one it replaces.
+ */
 function buildInfoPath(
     compiler: ResolvedCompiler,
     root: string,
-    tsconfig: string,
+    project: Project,
     workspacePath?: string
 ): string {
-    // Stable across processes, but never collide with another config or compiler install.
-    // TypeScript only creates this file/directory when incremental checking is enabled.
+    const directory = path.dirname(project.tsconfig);
+    const identify = (name: string, from: string) => {
+        const found = findPackage(name, from);
+        return found && [found.packageJsonPath, found.version];
+    };
+    const mappers = Array.isArray(project.rawConfig.contentMappers)
+        ? project.rawConfig.contentMappers
+        : [];
+    const svelte2tsx = mappers.map((mapper) => {
+        const name = (mapper as { package?: unknown } | undefined)?.package;
+        const mapperPackage = typeof name === 'string' ? findPackage(name, directory) : undefined;
+        return mapperPackage && identify('svelte2tsx', path.dirname(mapperPackage.packageJsonPath));
+    });
+    const installs = [
+        [compiler.pkg.packageJsonPath, compiler.pkg.version],
+        identify('svelte', directory),
+        svelte2tsx
+    ];
+    const hash = (value: unknown) =>
+        createHash('sha256').update(JSON.stringify(value)).digest('hex');
     return path.join(
         getCacheDir(workspacePath ?? path.dirname(root)),
         'ts7',
-        createHash('sha256')
-            .update(JSON.stringify([tsconfig, compiler.pkg.packageJsonPath, compiler.pkg.version]))
-            .digest('hex') + '.tsbuildinfo'
+        `${hash(project.tsconfig)}.${hash(installs).slice(0, 16)}.tsbuildinfo`
     );
+}
+
+/**
+ * Deletes the config's buildinfo files of other installs, and the ones named before installs
+ * were part of the name (`<hash>.tsbuildinfo`)
+ */
+function removeReplacedBuildInfo(file: string): void {
+    const name = path.basename(file);
+    const config = name.slice(0, name.indexOf('.') + 1);
+    let others: string[];
+    try {
+        others = fs.readdirSync(path.dirname(file));
+    } catch {
+        return;
+    }
+    for (const other of others) {
+        if (
+            other !== name &&
+            ((other.startsWith(config) && other.endsWith('.tsbuildinfo')) ||
+                /^[0-9a-f]{64}\.tsbuildinfo$/.test(other))
+        ) {
+            try {
+                fs.unlinkSync(path.join(path.dirname(file), other));
+            } catch {
+                // Another check may have replaced it already.
+            }
+        }
+    }
 }
 
 export function checkCompilerArgs(
@@ -119,6 +173,8 @@ export function checkCompilerArgs(
     project: Project,
     options: { incremental?: boolean; workspacePath?: string; watch?: boolean }
 ): string[] {
+    const buildInfo = buildInfoPath(compiler, root, project, options.workspacePath);
+    removeReplacedBuildInfo(buildInfo);
     const args = [
         '--project',
         project.tsconfig,
@@ -132,7 +188,7 @@ export function checkCompilerArgs(
         // Even an inherited incremental/composite setting on an invalid config must never
         // write buildinfo into the project. The CLI accepts this path without enabling caching.
         '--tsBuildInfoFile',
-        buildInfoPath(compiler, root, project.tsconfig, options.workspacePath)
+        buildInfo
     ];
     if (
         options.incremental ||
