@@ -55,8 +55,8 @@ function linkPackages(directory) {
 }
 
 /** @param {import('node:test').TestContext} t @param {string} config @param {{incremental?: boolean, workspacePath?: string}} [options] */
-function backend(t, config, options = {}) {
-    const result = createTypeScript7CliBackend(nativePackage, config, options);
+function backend(t, config, options = {}, pkg = nativePackage) {
+    const result = createTypeScript7CliBackend(pkg, config, options);
     t.after(() => result.dispose());
     return result;
 }
@@ -300,6 +300,56 @@ function fakePackage(directory, script) {
     write(directory, 'compiler/chosen-bin.cjs', script);
     return { moduleName: 'typescript', version: '7.1.1-rc', packageJsonPath };
 }
+
+test('--showConfig runs only for references or a program without Svelte files', async (t) => {
+    const dir = workspace(t);
+    const log = path.join(dir, 'invocations.log');
+    const component = path.join(dir, 'App.svelte');
+    // Records each invocation; the check lists the program files of LIST_SVELTE.
+    const pkg = fakePackage(
+        dir,
+        `
+        const fs = require('fs');
+        fs.appendFileSync(${JSON.stringify(log)}, (process.argv.includes('--showConfig') ? 'show ' : 'check ') + process.argv[process.argv.indexOf('--project') + 1] + '\\n');
+        if (process.argv.includes('--showConfig')) {
+            const project = process.argv[process.argv.indexOf('--project') + 1];
+            let references; // the JSONC root has none
+            try { ({ references } = JSON.parse(fs.readFileSync(project, 'utf8'))); } catch {}
+            console.log(JSON.stringify({ compilerOptions: {}, files: [], references }));
+        } else {
+            console.log(${JSON.stringify(path.join(dir, 'main.ts'))});
+            if (fs.existsSync(${JSON.stringify(path.join(dir, 'LIST_SVELTE'))})) console.log(${JSON.stringify(component)});
+        }
+        `
+    );
+    const root = write(dir, 'tsconfig.json', '// JSONC\n{ "files": ["main.ts"], }');
+    write(dir, 'main.ts', 'export {};');
+    /** The compiler invocations of a check */
+    const check = async () => {
+        fs.rmSync(log, { force: true });
+        const projects = await backend(t, root, {}, pkg).getDiagnostics();
+        return { projects, invocations: fs.readFileSync(log, 'utf8').trim().split('\n') };
+    };
+
+    write(dir, 'LIST_SVELTE', '');
+    const withSvelte = await check();
+    assert.deepEqual(withSvelte.invocations, [`check ${root}`]);
+    assert.ok(withSvelte.projects[0].files.includes(component));
+
+    // Without Svelte files, the compiler's effective config decides about the content mapper.
+    fs.unlinkSync(path.join(dir, 'LIST_SVELTE'));
+    assert.deepEqual((await check()).invocations, [`check ${root}`, `show ${root}`]);
+
+    // References are never inherited, but the compiler resolves them.
+    const referenced = write(dir, 'lib/tsconfig.json', { files: [] });
+    write(dir, 'tsconfig.json', { files: ['main.ts'], references: [{ path: './lib' }] });
+    write(dir, 'LIST_SVELTE', '');
+    assert.deepEqual((await check()).invocations, [
+        `show ${root}`,
+        `check ${root}`,
+        `check ${referenced}`
+    ]);
+});
 
 test('compiler crashes and non-diagnostic failures never become an empty successful result', async (t) => {
     const dir = workspace(t);
