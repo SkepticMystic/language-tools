@@ -52,3 +52,37 @@ function updatePrepends(
 export function getCurrentPrepends(str: MagicString, index: number): string[] {
     return (str as any).__prepends__?.get(index) || [];
 }
+
+/**
+ * `new MagicString(text)`, with its chunk lookups (`byStart` and `byEnd`, keyed by offset) in
+ * arrays the size of the text instead of objects: V8 keeps the few, scattered integer keys of an
+ * object in slow dictionary elements, and svelte2tsx splits chunks at thousands of offsets.
+ */
+export function createMagicString(text: string): MagicString {
+    const str = new MagicString(text);
+    const internals = str as unknown as MagicStringInternals;
+    internals.byStart = toOffsetArray(internals.byStart, text.length);
+    internals.byEnd = toOffsetArray(internals.byEnd, text.length);
+    return str;
+}
+
+function toOffsetArray(byOffset: Record<number, Chunk>, length: number): Chunk[] {
+    // Preallocated: fast (holey) elements, also when the text is long
+    const array: Chunk[] = new Array(length + 1);
+    for (const key of Object.keys(byOffset)) {
+        array[Number(key)] = byOffset[Number(key)];
+    }
+    return array;
+}
+
+/**
+ * The internals of MagicString that `createMagicString` relies on. MagicString is bundled, so its
+ * version is fixed: check these when upgrading it.
+ */
+interface MagicStringInternals {
+    byStart: Record<number, Chunk>;
+    byEnd: Record<number, Chunk>;
+}
+
+/** One of MagicString's chunks, which `createMagicString` only moves. */
+type Chunk = object;
