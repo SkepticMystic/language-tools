@@ -1,7 +1,9 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
+import * as nodeModule from 'module';
 import * as path from 'path';
+import * as url from 'url';
 import { SvelteCheckTs7Error } from 'svelte-language-server/svelte-check-ts7';
 import type {
     SvelteCheckTs7CliBackend,
@@ -82,6 +84,29 @@ export function resolveCompiler(pkg: TypeScript7Package): ResolvedCompiler {
     }
     const nodeScript = /\.[cm]?js$/i.test(bin) || /^#![^\r\n]*\bnode\b/.test(header);
     return { bin, nodeScript, packageDirectory, pkg };
+}
+
+/**
+ * TypeScript 7 and tsrs start with a Node.js launcher whose only job is to find the platform's
+ * native executable with `lib/getExePath.js` (which VS Code uses too) and `execve` it. This runs
+ * that executable directly, which saves starting Node.js for every compiler run. Without that
+ * module, or when it fails (e.g. the platform package is missing, which the launcher reports),
+ * the launcher runs.
+ */
+export async function withNativeExecutable(compiler: ResolvedCompiler): Promise<ResolvedCompiler> {
+    if (!compiler.nodeScript) {
+        return compiler;
+    }
+    try {
+        const getExePathModule = path.join(compiler.packageDirectory, 'lib', 'getExePath.js');
+        const getExePath = (await import(url.pathToFileURL(getExePathModule).href)).default;
+        const executable: unknown = getExePath({ fs, module: nodeModule, path, url });
+        return typeof executable === 'string'
+            ? { ...compiler, bin: executable, nodeScript: false }
+            : compiler;
+    } catch {
+        return compiler;
+    }
 }
 
 function compilerEnv(compiler: ResolvedCompiler): NodeJS.ProcessEnv {
@@ -275,7 +300,7 @@ export function createTypeScript7CliBackend(
     options: { incremental?: boolean; workspacePath?: string }
 ): SvelteCheckTs7CliBackend {
     const root = toConfigPath(path.resolve(tsconfig));
-    const compiler = resolveCompiler(pkg);
+    const nativeCompiler = withNativeExecutable(resolveCompiler(pkg));
     let disposed = false;
     // Also serialize overlapping watch requests so ambient edits and buildinfo don't race.
     let pending = Promise.resolve<readonly SvelteCheckTs7CliProject[]>([]);
@@ -284,6 +309,7 @@ export function createTypeScript7CliBackend(
         if (disposed) {
             throw new SvelteCheckTs7Error('The TypeScript CLI backend has been disposed.');
         }
+        const compiler = await nativeCompiler;
         const graph = await discoverProjectGraph(compiler, root);
 
         const configs = graph.map((project) => project.tsconfig);

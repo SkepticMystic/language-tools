@@ -27,6 +27,7 @@ import {
     resolveCompiler,
     runShowConfig,
     spawnCompiler,
+    withNativeExecutable,
     stripAnsi,
     toConfigPath
 } from './projects';
@@ -83,7 +84,8 @@ export function createTypeScript7WatchBackend(
     options: { incremental?: boolean; workspacePath?: string }
 ): TypeScript7WatchBackend {
     const root = toConfigPath(path.resolve(tsconfig));
-    const compiler = resolveCompiler(pkg);
+    let compiler = resolveCompiler(pkg);
+    const nativeCompiler = withNativeExecutable(compiler);
 
     let disposed = false;
     let started = false;
@@ -491,6 +493,7 @@ export function createTypeScript7WatchBackend(
             onUpdateCallback = onUpdate;
 
             try {
+                compiler = await nativeCompiler;
                 // Fail fast on missing root or referenced tsconfig on startup, matching tsc.
                 const discovered = await discoverProjectGraph(compiler, root);
                 await patchSvelteAmbientDeclarations(discovered.map((p) => p.tsconfig));
