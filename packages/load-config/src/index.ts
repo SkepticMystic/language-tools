@@ -221,20 +221,26 @@ async function loadSvelteConfigFromVite(
         const kitPlugin = resolved.plugins.find(
             (plugin) => plugin.name === 'vite-plugin-sveltekit-setup'
         );
+        const sveltePlugin = resolved.plugins.find(
+            (plugin) => plugin.name === 'vite-plugin-svelte:config'
+        );
+        const options = sveltePlugin?.api?.options;
+
         // `api.options` is already the split config shape with kit options under `kit`
         const kitOptions = kitPlugin?.api?.options;
         if (kitOptions) {
+            // SvelteKit 3 passes vite-plugin-svelte's options on to it, `dynamicCompileOptions`
+            // among them, and keeps none of them in its own
+            const dynamicCompileOptions = options?.dynamicCompileOptions;
             return {
-                config: kitOptions,
+                config: dynamicCompileOptions
+                    ? { ...kitOptions, dynamicCompileOptions }
+                    : kitOptions,
                 configFilePath,
                 configSource: 'vite'
             };
         }
 
-        const sveltePlugin = resolved.plugins.find(
-            (plugin) => plugin.name === 'vite-plugin-svelte:config'
-        );
-        const options = sveltePlugin?.api?.options;
         if (options) {
             return {
                 config: options,

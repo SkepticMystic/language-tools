@@ -19,6 +19,7 @@ import {
     TagInformation
 } from '../../lib/documents';
 import { SvelteConfig } from '../../lib/documents/configLoader';
+import { Logger } from '../../logger';
 import { getLastPartOfPath, isNotNullOrUndefined } from '../../utils';
 
 export type SvelteCompileResult = ReturnType<typeof compile>;
@@ -87,10 +88,42 @@ export class SvelteDocument {
 
     async getCompiled(): Promise<SvelteCompileResult> {
         if (!this.compileResult) {
-            this.compileResult = this.getCompiledWith((await this.config)?.compilerOptions);
+            this.compileResult = this.getCompileOptions().then((options) =>
+                this.getCompiledWith(options)
+            );
         }
 
         return this.compileResult;
+    }
+
+    /**
+     * The config's `compilerOptions`, with what its `dynamicCompileOptions` returns for this file
+     * merged in, as vite-plugin-svelte does. Code generation stays as configured.
+     */
+    private async getCompileOptions(): Promise<CompileOptions | undefined> {
+        const config = await this.config;
+        const compileOptions = config?.compilerOptions;
+        const dynamicCompileOptions =
+            config?.dynamicCompileOptions ?? config?.vitePlugin?.dynamicCompileOptions;
+        if (typeof dynamicCompileOptions !== 'function') {
+            return compileOptions;
+        }
+
+        const filename = this.getFilePath();
+        try {
+            const dynamic = await dynamicCompileOptions({
+                filename,
+                code: (await this.getTranspiled()).getText(),
+                compileOptions: { ...compileOptions }
+            });
+            return dynamic
+                ? { ...compileOptions, ...dynamic, generate: compileOptions?.generate }
+                : compileOptions;
+        } catch (error) {
+            Logger.error('dynamicCompileOptions failed for', filename);
+            Logger.error(error);
+            return compileOptions;
+        }
     }
 
     async getCompiledWith(options: CompileOptions = {}): Promise<SvelteCompileResult> {
