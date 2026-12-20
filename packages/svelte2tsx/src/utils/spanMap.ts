@@ -1,5 +1,6 @@
 import MagicString, { SourceMap, SourceMapSegment } from 'magic-string';
 import { IGNORE_END_COMMENT, IGNORE_START_COMMENT } from './ignore';
+import { getHiresRuns } from './magic-string';
 
 const GENERATE_LENGTH = 1;
 const ORIGINAL_LENGTH = 3;
@@ -12,7 +13,7 @@ const DEFAULT_MARKER_REGEX = /\/\*Ω#(\d+)Ω\*\//g;
  * Generates TypeScript 7's span map and diagnostic directives for the svelte2tsx output.
  *
  * - The base are the `Verbatim` runs (and 1-character atoms for edited chunks) derived from
- *   MagicString's mappings (`getHiresSegments`). Hints keyed by original offset (`addSourceSpan`,
+ *   MagicString's mappings (`getHiresRuns`). Hints keyed by original offset (`addSourceSpan`,
  *   `ignoreMappingForPosition`) adjust them. That's fine for original text, which appears once.
  * - Generated code gets explicit segments where it's created: `mapGenerated` wraps it in marker
  *   comments with an id into a side table. The markers travel with the text through all `str.move`s
@@ -243,13 +244,40 @@ export class SpanMapGenerator {
      */
     private deriveMappings(str: MagicString, generatedCode: string): SpanMapping[] {
         const mappings: SpanMapping[] = [];
-        const { generated, original } = getHiresSegments(str);
+        const runs = getHiresRuns(str);
+        const runCount = runs.lengths.length;
+        const ignored = [...this.ignoreMappings].sort((a, b) => a - b);
 
         let current: SpanMapping | undefined;
-        for (let segmentIndex = 0; segmentIndex < generated.length; segmentIndex++) {
-            const originalStart = original[segmentIndex];
-            const generatedStart = generated[segmentIndex];
-            if (this.ignoreMappings.has(originalStart)) {
+        // The next segment: segment `offset` of run `run`
+        let run = 0;
+        let offset = 0;
+        while (run < runCount) {
+            const runOriginal = runs.original[run];
+            const runGenerated = runs.generated[run];
+            const runLength = runs.lengths[run];
+            const originalStart = runOriginal + offset;
+            const generatedStart = runGenerated + offset;
+            // Whether the previous segment is the character right before this one, on both sides
+            const followsPrevious =
+                offset > 0 ||
+                (run > 0 &&
+                    runs.original[run - 1] + runs.lengths[run - 1] === runOriginal &&
+                    runs.generated[run - 1] + runs.lengths[run - 1] === runGenerated);
+            // This segment and the following ones of its run up to the next ignored position (none
+            // if this one is ignored). Only unedited runs have more than one segment: consecutive
+            // characters, the same on both sides, which extend what the first one starts or extends.
+            const count =
+                Math.min(firstAtOrAfter(ignored, originalStart), runOriginal + runLength) -
+                originalStart;
+            offset += Math.max(count, 1);
+            if (offset === runLength) {
+                run++;
+                offset = 0;
+            }
+
+            if (count === 0) {
+                // An ignored position
                 current = undefined;
                 continue;
             }
@@ -261,9 +289,9 @@ export class SpanMapGenerator {
             if (sourceSpan && !sameChar) {
                 // An edited first character with something prepended (`"on:click`): the
                 // prepended text becomes an atom, the rest of the span stays verbatim
-                if (segmentIndex + 1 < generated.length) {
-                    const nextOriginalStart = original[segmentIndex + 1];
-                    const nextGeneratedStart = generated[segmentIndex + 1];
+                if (run < runCount) {
+                    const nextOriginalStart = runs.original[run] + offset;
+                    const nextGeneratedStart = runs.generated[run] + offset;
                     if (
                         nextOriginalStart === originalStart + 1 &&
                         generatedCode.charCodeAt(nextGeneratedStart - 1) === sourceChar &&
@@ -288,8 +316,12 @@ export class SpanMapGenerator {
                             SpanMapKind.Verbatim
                         ];
                         addFlag(current, sourceSpan.features);
-                        segmentIndex++;
                         mappings.push(current);
+                        // The next segment is part of it
+                        if (++offset === runs.lengths[run]) {
+                            run++;
+                            offset = 0;
+                        }
                         continue;
                     }
                 }
@@ -309,16 +341,10 @@ export class SpanMapGenerator {
                 }
             }
 
-            if (
-                current &&
-                sameChar &&
-                segmentIndex > 0 &&
-                originalStart === original[segmentIndex - 1] + 1 &&
-                generatedStart === generated[segmentIndex - 1] + 1
-            ) {
+            if (current && sameChar && followsPrevious) {
                 if (!isAfterAtom(current, generatedStart, originalStart)) {
-                    current[GENERATE_LENGTH]++;
-                    current[ORIGINAL_LENGTH]++;
+                    current[GENERATE_LENGTH] += count;
+                    current[ORIGINAL_LENGTH] += count;
                     continue;
                 }
                 // The authored text after a one-character edit (`"` → `<` before the generics)
@@ -340,9 +366,9 @@ export class SpanMapGenerator {
             // a surrogate pair (text that starts with an emoji)
             current = [
                 generatedStart,
-                sameChar ? 1 : codePointLength(generatedCode, generatedStart),
+                sameChar ? count : codePointLength(generatedCode, generatedStart),
                 originalStart,
-                sameChar ? 1 : codePointLength(str.original, originalStart),
+                sameChar ? count : codePointLength(str.original, originalStart),
                 sameChar ? SpanMapKind.Verbatim : SpanMapKind.Atom
             ];
             addFlag(current, sourceSpan?.features);
@@ -351,6 +377,21 @@ export class SpanMapGenerator {
 
         return mappings;
     }
+}
+
+/** The first of the sorted `values` that is at least `value`, or `Infinity` */
+function firstAtOrAfter(values: number[], value: number): number {
+    let low = 0;
+    let high = values.length;
+    while (low < high) {
+        const mid = (low + high) >> 1;
+        if (values[mid] < value) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    return low < values.length ? values[low] : Infinity;
 }
 
 /**
@@ -364,51 +405,6 @@ function isAfterAtom(current: SpanMapping, generatedStart: number, originalStart
         generatedStart >= current[0] + current[GENERATE_LENGTH] &&
         originalStart >= current[2] + current[ORIGINAL_LENGTH]
     );
-}
-
-/**
- * The segments of MagicString's `hires` source map as offsets, without computing the map: per
- * character (line breaks included) for unedited chunks, at the start and at each further line
- * start for edited ones. Uses MagicString's chunk list, which isn't public API (MagicString is
- * bundled, so the version is fixed; the span map tests cover it).
- */
-function getHiresSegments(str: MagicString) {
-    const generated: number[] = [];
-    const original: number[] = [];
-    const magicString = str as unknown as { intro: string; firstChunk: Chunk };
-    let position = magicString.intro.length;
-    for (let chunk: Chunk | null = magicString.firstChunk; chunk; chunk = chunk.next) {
-        position += chunk.intro.length;
-        const content = chunk.content;
-        if (chunk.edited) {
-            if (content.length) {
-                generated.push(position);
-                original.push(chunk.start);
-                let lineEnd = content.indexOf('\n');
-                while (lineEnd !== -1 && lineEnd < content.length - 1) {
-                    generated.push(position + lineEnd + 1);
-                    original.push(chunk.start);
-                    lineEnd = content.indexOf('\n', lineEnd + 1);
-                }
-            }
-        } else {
-            for (let i = 0; i < content.length; i++) {
-                generated.push(position + i);
-                original.push(chunk.start + i);
-            }
-        }
-        position += content.length + chunk.outro.length;
-    }
-    return { generated, original };
-}
-
-interface Chunk {
-    start: number;
-    intro: string;
-    content: string;
-    outro: string;
-    edited: boolean;
-    next: Chunk | null;
 }
 
 type Range = [start: number, end: number];
@@ -435,7 +431,12 @@ function overlay(derived: SpanMapping[], explicit: SpanMapping[]): SpanMapping[]
 
     let top: SpanMapping[] = [];
     for (const segment of [...explicit].sort((a, b) => a[0] - b[0] || b[1] - a[1])) {
-        top = top.flatMap((existing) => cut(existing, segment[0], segment[0] + segment[1]));
+        const start = segment[0];
+        const end = start + segment[1];
+        // Rebuild only if the segment cuts one (most don't): `cut` keeps the others as they are
+        if (top.some((existing) => overlaps(existing, start, end))) {
+            top = top.flatMap((existing) => cut(existing, start, end));
+        }
         top.push(segment);
     }
     top.sort((a, b) => a[0] - b[0]);
@@ -461,13 +462,18 @@ function overlay(derived: SpanMapping[], explicit: SpanMapping[]): SpanMapping[]
     return result.sort((a, b) => a[0] - b[0]);
 }
 
+/** Whether `cut(segment, start, end)` changes the segment */
+function overlaps(segment: SpanMapping, start: number, end: number): boolean {
+    return end > segment[0] && start < segment[0] + segment[1];
+}
+
 /** Removes `[start, end)` from the virtual range of `segment` */
 function cut(segment: SpanMapping, start: number, end: number): SpanMapping[] {
-    const segmentStart = segment[0];
-    const segmentEnd = segmentStart + segment[1];
-    if (end <= segmentStart || start >= segmentEnd) {
+    if (!overlaps(segment, start, end)) {
         return [segment];
     }
+    const segmentStart = segment[0];
+    const segmentEnd = segmentStart + segment[1];
     const pieces: SpanMapping[] = [];
     if (segmentStart < start) {
         pieces.push(slice(segment, segmentStart, start));

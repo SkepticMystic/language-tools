@@ -52,3 +52,60 @@ function updatePrepends(
 export function getCurrentPrepends(str: MagicString, index: number): string[] {
     return (str as any).__prepends__?.get(index) || [];
 }
+
+/**
+ * The segments of MagicString's `hires` source map as offsets, without computing the map: per
+ * character (line breaks included) for unedited chunks, at the start and at each further line
+ * start for edited ones. Run-length encoded: run `r` stands for the `lengths[r]` segments
+ * `generated[r] + i` → `original[r] + i`. An unedited chunk is one run (its text is the same on
+ * both sides), each segment of an edited chunk a run of length 1.
+ */
+export function getHiresRuns(str: MagicString) {
+    const generated: number[] = [];
+    const original: number[] = [];
+    const lengths: number[] = [];
+    const internals = str as unknown as MagicStringInternals;
+    let position = internals.intro.length;
+    for (let chunk: Chunk | null = internals.firstChunk; chunk; chunk = chunk.next) {
+        position += chunk.intro.length;
+        const content = chunk.content;
+        if (chunk.edited) {
+            if (content.length) {
+                generated.push(position);
+                original.push(chunk.start);
+                lengths.push(1);
+                let lineEnd = content.indexOf('\n');
+                while (lineEnd !== -1 && lineEnd < content.length - 1) {
+                    generated.push(position + lineEnd + 1);
+                    original.push(chunk.start);
+                    lengths.push(1);
+                    lineEnd = content.indexOf('\n', lineEnd + 1);
+                }
+            }
+        } else if (content.length) {
+            generated.push(position);
+            original.push(chunk.start);
+            lengths.push(content.length);
+        }
+        position += content.length + chunk.outro.length;
+    }
+    return { generated, original, lengths };
+}
+
+/**
+ * The internals of MagicString that `getHiresRuns` relies on. MagicString is bundled, so its
+ * version is fixed: check these when upgrading it (the span map tests cover them).
+ */
+interface MagicStringInternals {
+    intro: string;
+    firstChunk: Chunk;
+}
+
+interface Chunk {
+    start: number;
+    intro: string;
+    content: string;
+    outro: string;
+    edited: boolean;
+    next: Chunk | null;
+}
