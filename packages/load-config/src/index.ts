@@ -33,13 +33,28 @@ interface FailedConfig {
 
 type LoadConfigResult = LoadedConfig | FailedConfig | undefined;
 
+interface VitePlugin {
+    name?: string;
+    api?: { options?: SvelteConfig };
+}
+
 interface ViteModule {
     resolveConfig(
         inlineConfig: { root: string; configFile: string; logLevel?: string },
         command: 'build' | 'serve'
-    ): Promise<{
-        plugins: Array<{ name?: string; api?: { options?: SvelteConfig } }>;
-    }>;
+    ): Promise<{ plugins: VitePlugin[] }>;
+    /** Optional, so a module without it falls back to `resolveConfig` */
+    loadConfigFromFile?(
+        configEnv: {
+            command: 'build' | 'serve';
+            mode: string;
+            isSsrBuild?: boolean;
+            isPreview?: boolean;
+        },
+        configFile: string,
+        configRoot: string,
+        logLevel?: string
+    ): Promise<{ config: { plugins?: unknown } } | null>;
 }
 
 const cache = new Map<string, Promise<LoadConfigResult>>();
@@ -214,13 +229,20 @@ async function loadSvelteConfigFromVite(
     const changeBack = changeCwd(root);
 
     try {
+        const kitOptionsFromFile = await loadKitOptionsFromFile(vite, root, configFilePath);
+        if (kitOptionsFromFile) {
+            return {
+                config: kitOptionsFromFile,
+                configFilePath,
+                configSource: 'vite'
+            };
+        }
+
         const resolved = await vite.resolveConfig(
             { root, configFile: configFilePath, logLevel: 'error' },
             'build'
         );
-        const kitPlugin = resolved.plugins.find(
-            (plugin) => plugin.name === 'vite-plugin-sveltekit-setup'
-        );
+        const kitPlugin = resolved.plugins.find((plugin) => plugin.name === KIT_SETUP_PLUGIN);
         // `api.options` is already the split config shape with kit options under `kit`
         const kitOptions = kitPlugin?.api?.options;
         if (kitOptions) {
@@ -252,6 +274,47 @@ async function loadSvelteConfigFromVite(
         changeBack();
         resolve!();
     }
+}
+
+const KIT_SETUP_PLUGIN = 'vite-plugin-sveltekit-setup';
+
+/**
+ * SvelteKit's options, from the config file's plugins as `sveltekit()` returned them: it sets
+ * them on its setup plugin when it is called, so this skips `resolveConfig`, which would also run
+ * every plugin's `config` and `configResolved` hooks. `undefined` without that plugin, for
+ * example with vite-plugin-svelte alone, which sets its options in `configResolved`.
+ */
+async function loadKitOptionsFromFile(
+    vite: ViteModule,
+    root: string,
+    configFilePath: string
+): Promise<SvelteConfig | undefined> {
+    if (typeof vite.loadConfigFromFile !== 'function') {
+        return undefined;
+    }
+
+    // The `NODE_ENV` and config env that `resolveConfig(…, 'build')` evaluates the config with
+    process.env.NODE_ENV ??= 'development';
+    const loaded = await vite.loadConfigFromFile(
+        { command: 'build', mode: 'development', isSsrBuild: false, isPreview: false },
+        configFilePath,
+        root,
+        'error'
+    );
+    const plugins = await flattenPlugins(loaded?.config.plugins);
+    return plugins.find((plugin) => plugin.name === KIT_SETUP_PLUGIN)?.api?.options;
+}
+
+/**
+ * Vite's `plugins` option flattened, its promises awaited, as Vite does: all of them, so that none
+ * is left to reject unhandled.
+ */
+async function flattenPlugins(plugins: unknown): Promise<VitePlugin[]> {
+    let items: unknown[] = [plugins];
+    do {
+        items = (await Promise.all(items)).flat(Infinity);
+    } while (items.some((item) => typeof (item as PromiseLike<unknown>)?.then === 'function'));
+    return items.filter((item): item is VitePlugin => !!item && typeof item === 'object');
 }
 
 function changeCwd(dir: string): () => void {
