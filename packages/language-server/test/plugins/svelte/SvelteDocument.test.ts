@@ -5,6 +5,7 @@ import { fdir } from 'fdir';
 import { Position } from 'vscode-languageserver';
 import { Document } from '../../../src/lib/documents';
 import * as importPackage from '../../../src/importPackage';
+import { Logger } from '../../../src/logger';
 import {
     SvelteDocument,
     ITranspiledSvelteDocument
@@ -69,6 +70,84 @@ describe('Svelte Document', () => {
             generate: parent.isSvelte5 ? 'client' : 'dom'
         });
         assert.ok(preview.js?.code);
+    });
+
+    describe('dynamicCompileOptions', () => {
+        // Reassigned and shown, but no rune: `non_reactive_update` in runes mode only
+        const component = `<script>let count = 0;</script>
+<button onclick={() => count++}>{count}</button>`;
+        const compilerOptions = <any>{ dev: true, generate: false };
+
+        async function compile(config: SvelteConfig) {
+            const parent = new Document('file:///src/Counter.svelte', component, false, config);
+            const result = await new SvelteDocument(parent).getCompiled();
+            return {
+                runes: result.metadata.runes,
+                warnings: result.warnings.map((warning) => warning.code)
+            };
+        }
+
+        it('compiles in legacy mode without it', async () => {
+            assert.deepStrictEqual(await compile({ compilerOptions }), {
+                runes: false,
+                warnings: []
+            });
+        });
+
+        for (const [source, config] of <Array<[string, (fn: any) => SvelteConfig]>>[
+            ['a vite.config', (fn) => ({ compilerOptions, dynamicCompileOptions: fn })],
+            [
+                'a svelte.config',
+                (fn) => ({ compilerOptions, vitePlugin: { dynamicCompileOptions: fn } })
+            ]
+        ]) {
+            it(`merges in what it returns for the file, from ${source}`, async () => {
+                const calls: any[] = [];
+                const result = await compile(
+                    config(async (data: any) => {
+                        calls.push(data);
+                        return data.filename.includes('node_modules')
+                            ? undefined
+                            : { runes: true, generate: 'client' };
+                    })
+                );
+
+                assert.deepStrictEqual(result, { runes: true, warnings: ['non_reactive_update'] });
+                assert.deepStrictEqual(calls, [
+                    {
+                        filename: new Document(
+                            'file:///src/Counter.svelte',
+                            '',
+                            true
+                        ).getFilePath(),
+                        code: component,
+                        compileOptions: compilerOptions
+                    }
+                ]);
+            });
+        }
+
+        it('keeps code generation off', async () => {
+            const parent = new Document('file:///src/Counter.svelte', component, false, {
+                compilerOptions,
+                dynamicCompileOptions: () => <any>{ runes: true, generate: 'client' }
+            });
+            const result = await new SvelteDocument(parent).getCompiled();
+            assert.strictEqual(result.js, null);
+        });
+
+        it('uses the compilerOptions alone when it throws', async () => {
+            const logged = sinon.stub(Logger, 'error');
+            const result = await compile({
+                compilerOptions,
+                dynamicCompileOptions: () => {
+                    throw new Error('broken');
+                }
+            });
+            logged.restore();
+            assert.deepStrictEqual(result, { runes: false, warnings: [] });
+            sinon.assert.calledWith(logged, 'dynamicCompileOptions failed for');
+        });
     });
 
     describe('#transpiled (fallback)', () => {

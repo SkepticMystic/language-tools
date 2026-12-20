@@ -23,8 +23,22 @@ export type InternalPreprocessorGroup = PreprocessorGroup & {
     };
 };
 
+/**
+ * vite-plugin-svelte's `dynamicCompileOptions`. The language server calls it without the
+ * `environment` that recent vite-plugin-svelte versions pass, since there is no Vite environment here.
+ */
+export type DynamicCompileOptions = (data: {
+    filename: string;
+    code: string;
+    compileOptions: Partial<CompileOptions>;
+}) => Promise<Partial<CompileOptions> | void> | Partial<CompileOptions> | void;
+
 export interface SvelteConfig {
     compilerOptions?: CompileOptions;
+    /** From a `vite.config`: vite-plugin-svelte's resolved options, or added to SvelteKit 3's */
+    dynamicCompileOptions?: DynamicCompileOptions;
+    /** From a `svelte.config` */
+    vitePlugin?: { dynamicCompileOptions?: DynamicCompileOptions };
     preprocess?: InternalPreprocessorGroup | InternalPreprocessorGroup[];
     loadConfigError?: any;
     isFallbackConfig?: boolean;
